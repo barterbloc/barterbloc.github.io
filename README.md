@@ -20,16 +20,34 @@ A global barter marketplace where people trade goods, services and knowledge for
 
 ## Sandbox and live commons
 
-This repository is a static site with no server.
+- **Live commons:** the shared ledger for real members. On this site it runs on a Firebase Realtime Database, reached with Firebase's own web library. The database only stores and passes along blocks, pending actions, messages and photos: every browser still checks every signature, block and trade rule itself, so the database cannot forge or change a trade.
+- **Sandbox:** a demo community from ten countries, kept in your own browser's storage. Switch identities from the header to play every side of a trade, a dispute or a jury.
 
-- **Sandbox (works here):** a demo community from ten countries, kept in your own browser's storage. Switch identities from the header to play every side of a trade, a dispute or a jury.
-- **Live commons (off here):** the shared ledger needs a database to pass blocks between visitors. The Claude-hosted version of Barterbloc provides one. On GitHub Pages the app detects that it is missing and shows the sandbox instead.
+### What the database stores
 
-To run the live commons on this site, connect a shared store (for example Firebase or Supabase) in place of `DbStore` in `app.js`.
+| Path | What it holds | Rules |
+| --- | --- | --- |
+| `bb1/blocks` | Sealed blocks, as signed JSON | Anyone can read and add; nothing can be changed or deleted |
+| `bb1/pool` | Signed actions waiting for a block | Anyone can read and add; an entry can be cleared only after it is 5 minutes old, and browsers clear only entries already sealed |
+| `bb1/msgs` | Messages, end-to-end encrypted in the browser | Fetched one member's address at a time; write-once |
+| `bb1/pics` | Listing photos as small JPEGs, named by their SHA-256 hash | Write-once; browsers check each photo against its hash |
+| `bb1/config/brand` | Optional default brand for everyone | Read-only; set it in the Firebase console |
+
+The full rules are in [`database.rules.json`](database.rules.json). Paste them into the Firebase console (Realtime Database, Rules) whenever they change.
+
+There are no accounts: anyone can add data. Junk is ignored, because browsers check everything, but it still takes up space, so keep an eye on usage in the Firebase console. The free Spark plan allows 1 GB stored, 10 GB of downloads a month and 100 visitors connected at once.
+
+### Use your own database
+
+1. Create a Firebase project and a Realtime Database (locked mode is fine).
+2. Paste [`database.rules.json`](database.rules.json) into its Rules tab and publish.
+3. Set `FB_URL` near the top of the storage section of `app.js` to your database URL.
+
+Set `FB_URL` to an empty string to switch the live commons off and offer only the sandbox.
 
 ## Run it locally
 
-No build step and no dependencies. Serve the folder with any static server, for example:
+No build step. The only outside code is Firebase's web library, loaded from Google's CDN in live mode. Serve the folder with any static server, for example:
 
 ```
 python -m http.server 8000
@@ -42,7 +60,8 @@ Then open http://localhost:8000.
 | File | What it is |
 | --- | --- |
 | `index.html` | Page shell, tabs and phone navigation |
-| `app.js` | Ledger rules, sandbox, views and everything else |
+| `app.js` | Ledger rules, sandbox, the Firebase connector, views and everything else |
+| `database.rules.json` | Security rules for the Firebase Realtime Database |
 | `app.css` | Styles for all brands and colour modes |
 | `net3d.js` | The 3D network view |
 | `thumb.png` | Preview image |

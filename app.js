@@ -3,7 +3,7 @@
 // ================= constants =================
 const PROTO=2,DIFF='000',MAXTX=60,GEN_TS=1765324800000,GUIDE='v1',JURY=3,PAGE=48;
 const NETS={live:{silence:7*864e5,silenceText:'7 days',ext:5*60e3,extText:'5 minutes'},sandbox:{silence:90e3,silenceText:'90 seconds (sandbox clock)',ext:20e3,extText:'20 seconds'}};
-const ENDORSE_N=3,MAXIMG=4,IMGRE=/^(a:[A-Za-z0-9_.\-]{1,160}|l:[0-9a-f]{64})$/;
+const ENDORSE_N=3,MAXIMG=4,IMGRE=/^(a:[A-Za-z0-9_.\-]{1,160}|[lf]:[0-9a-f]{64})$/;
 const PILLARS={goods:'Goods',service:'Services',knowledge:'Knowledge'};
 const PCLS={goods:'pg',service:'ps',knowledge:'pk'};
 const REACH={local:'In person',remote:'Online',ships:'Ships worldwide'};
@@ -462,6 +462,54 @@ function LocalStore(){
   async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb6.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
+// Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
+// which keeps one WebSocket per tab for everything. The database only stores and relays: every browser
+// still checks every signature, block and rule itself. Its rules (database.rules.json) make blocks,
+// messages and photos write-once, so nobody can rewrite history there either.
+const FB_URL='https://barterbloc-ec5f1-default-rtdb.firebaseio.com',FB_ROOT='bb1',FB_SDK='https://www.gstatic.com/firebasejs/11.10.0/';
+let fbLib=null;
+function fbLoad(){return fbLib||(fbLib=Promise.all([import(FB_SDK+'firebase-app.js'),import(FB_SDK+'firebase-database.js')]).then(([A,D])=>({D,db:D.getDatabase(A.initializeApp({databaseURL:FB_URL},'barterbloc'))}),e=>{fbLib=null;throw new Error('Could not load the database library')}))}
+function FireStore(){
+ const open=[],inPool=new Set(),poolT=new Map();let poolIn,poolReady=new Promise(r=>poolIn=r);
+ const dec=v=>{if(typeof v!=='string')return null;try{const o=JSON.parse(v);return o&&typeof o==='object'&&!Array.isArray(o)?o:null}catch(e){return null}};
+ const at=(D,db,p)=>D.ref(db,FB_ROOT+'/'+p);
+ // Children arrive one by one; they are handed on in small batches. The first batch is the whole
+ // collection as it stood on arrival (possibly empty), so the caller knows the initial load is done.
+ function stream(mk,on,onErr,meta){let stop=null,gone=false;
+  fbLoad().then(({D,db})=>{if(gone)return;const q=mk(D,db);let buf=[],t=null,ready=false;
+   const flush=()=>{clearTimeout(t);t=null;const l=buf;buf=[];on(l,false)};
+   const fail=e=>{onErr&&onErr(new Error(/permission/i.test(e&&e.message||'')?'The shared ledger refused to share this':'The shared ledger connection failed'))};
+   const u1=D.onChildAdded(q,s=>{const v=s.val(),o=dec(v&&v.j);if(meta)meta(s.key,v);if(!o)return;buf.push(o);if(ready&&!t)t=setTimeout(flush,40)},fail);
+   const u2=D.onValue(q,()=>{ready=true;flush()},fail,{onlyOnce:true});
+   stop=()=>{try{u1();u2()}catch(e){}}},e=>onErr&&onErr(e));
+  const s=()=>{gone=true;stop&&stop()};open.push(s);return s}
+ async function put(p,val){const {D,db}=await fbLoad();await D.set(at(D,db,p),typeof val==='function'?val(D):val)}
+ async function get(p){const {D,db}=await fbLoad();return(await D.get(at(D,db,p))).val()}
+ // Sealed actions leave the pool once they are 5 minutes old (the rules refuse earlier deletes).
+ // Any visitor sweeps a few at a time, so the pool stays small without a server of our own.
+ async function sweep(){if(N.storeImpl!==self)return;const {D,db}=await fbLoad();
+  const off=await new Promise(r=>{try{D.onValue(D.ref(db,'.info/serverTimeOffset'),s=>r(Number(s.val())||0),()=>r(0),{onlyOnce:true})}catch(e){r(0)}});
+  const cut=Date.now()+off-330000;let n=0;
+  for(const [id,t] of poolT){if(n>=40)break;if(t<cut&&typeof N.state.txIndex[id]==='number'){n++;poolT.delete(id);D.remove(at(D,db,'pool/'+id)).catch(()=>{})}}}
+ // write-once paths refuse a second write; that is fine when the same thing is already there
+ async function once(p,val,probe){try{await put(p,val)}catch(e){let have=null;try{have=await get(probe)}catch(x){}if(have!=null)return;throw new Error('The shared ledger refused this write')}}
+ const self={name:'live',
+  start(onB,onT,onErr){
+   stream((D,db)=>at(D,db,'blocks'),onB,onErr);
+   stream((D,db)=>at(D,db,'pool'),l=>{poolIn();onT(l)},null,(k,v)=>{inPool.add(k);if(v&&typeof v.t==='number')poolT.set(k,v.t)});
+   const first=setTimeout(sweep,30000),every=setInterval(sweep,600000);open.push(()=>{clearTimeout(first);clearInterval(every)});
+   get('config/brand').then(b=>{N.houseBrand=BRANDS[b]?b:null;applyAppearance()},()=>{})},
+  putBlock:b=>once('blocks/'+b.hash,{j:JSON.stringify(plain(b))},'blocks/'+b.hash+'/j'),
+  // pending actions are resent on every visit until sealed: skip the ones the pool already holds
+  putTx:async t=>{await Promise.race([poolReady,new Promise(r=>setTimeout(r,8000))]);if(inPool.has(t.id))return;inPool.add(t.id);return once('pool/'+t.id,D=>({j:JSON.stringify(plain(t)),t:D.serverTimestamp()}),'pool/'+t.id+'/j')},
+  dropTxs:ids=>Promise.all(ids.map(id=>fbLoad().then(({D,db})=>D.remove(at(D,db,'pool/'+id))).catch(()=>{}))),
+  watchMsgs(addr,cb){const by=k=>(D,db)=>D.query(at(D,db,'msgs'),D.orderByChild(k),D.equalTo(addr));const u=[stream(by('to'),cb,null),stream(by('from'),cb,null)];return()=>u.forEach(f=>f())},
+  putMsg:m=>put('msgs/'+m.id,{j:JSON.stringify(plain(m)),to:m.to,from:m.from}),
+  putPic:(h,url)=>once('pics/'+h,url,'pics/'+h),
+  getPic:h=>get('pics/'+h),
+  stop(){open.splice(0).forEach(f=>f())}};
+ return self
+}
 function DbStore(db){
  const un=[];
  return{name:'live',
@@ -495,7 +543,7 @@ async function startMode(mode){
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
- N.storeImpl=DbStore(N.db);watchMsgs();
+ N.storeImpl=N.fb?FireStore():DbStore(N.db);watchMsgs();
  ingestBlocks(store.get('cache.live2',null)||[]);
  clearTimeout(loadTimer);loadTimer=setTimeout(()=>{if(N.loading){N.loading=false;N.slow=true;render()}},10000);
  N.storeImpl.start((blocks,fromCache)=>{ingestBlocks(blocks);if(!fromCache){clearTimeout(loadTimer);N.loading=false;N.slow=false;if(!repaired){repaired=true;repair(blocks)}render()}},ingestTxs,e=>{N.loading=false;N.dbErr=(e&&e.message)||'error';render()});
@@ -740,7 +788,7 @@ function ticket(L){const V=N.view,own=isMe(L.owner),o=V.members[L.owner],mm=meM(
  const I=aggr(V).interest[L.id]||0;
  const chips=`<ul class="ichips"><li title="${esc(o?`${o.name}: reputation ${rep(o.addr).score} of 100, ${o.done} completed trades, ${o.revN} reviews`:'')}">${repChip(o)}</li><li title="${A?'Bids so far':'Open proposals on this listing'}">${ICON.users}<span>${A?A.bids.length+' bid'+(A.bids.length===1?'':'s'):I?I+' interested':'No asks yet'}</span></li><li title="${esc(place)}">${ICON[L.reach]}<span>${esc(L.reach==='remote'?'Online':L.reach==='ships'?'Ships worldwide':o&&o.country?regionName(o.country):'In person')}</span></li></ul>`;
  let acts;
- if(own)acts=`${A&&A.bids.length&&L.active?`<button class="btn sm sea" data-act="detail" data-id="${id}">Pick a winner</button>`:''}${L.active?`<button class="btn ghost sm" data-act="delist" data-id="${id}">Withdraw</button>`:''}${L.active&&(L.imgs||[]).length<MAXIMG&&(N.mode==='sandbox'||N.assets)?`<button class="btn ghost sm" data-act="photos" data-id="${id}">Add photos</button>`:''}`;
+ if(own)acts=`${A&&A.bids.length&&L.active?`<button class="btn sm sea" data-act="detail" data-id="${id}">Pick a winner</button>`:''}${L.active?`<button class="btn ghost sm" data-act="delist" data-id="${id}">Withdraw</button>`:''}${L.active&&(L.imgs||[]).length<MAXIMG&&(N.mode==='sandbox'||N.assets||N.fb)?`<button class="btn ghost sm" data-act="photos" data-id="${id}">Add photos</button>`:''}`;
  else acts=`${A?(aLive?`<button class="btn sm" data-act="bid" data-id="${id}">Place a bid</button>`:''):L.active&&ss!=='ended'?`<button class="btn sm" data-act="propose" data-id="${id}" ${ss==='soon'?'disabled title="Opens when the yard sale starts"':''}>${L.kind==='offer'?(L.hours?'Propose a trade':'Ask for it'):'Offer to help'}</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(L.owner)}" data-ref="${id}">Message</button>${mm&&!L.reports[N.me.addr]?`<button class="lnk note" data-act="report" data-id="${id}">Report</button>`:''}`;
  return`<article class="tk ${L.kind} ${L.hidden?'flagged':''}">
  <div class="stub">${stub}</div>
@@ -761,7 +809,7 @@ function connecting(){
  if(N.mode!=='live')return'';
  if(N.db===undefined)return`<div class="card" style="margin-bottom:20px"><h3>Connecting to the shared ledger…</h3><p class="note">You can <button class="lnk" data-act="mode" data-m="sandbox">explore the sandbox</button> meanwhile.</p></div>`;
  if(N.db===null)return`<div class="card join"><div><h3>The shared ledger is not available here</h3><p>${N.cu?'It needs a signed-in viewer of the published page.':'This copy of Barterbloc is a static site with no shared server, so the live commons is switched off.'} The sandbox works fully in this browser.</p></div><div><button class="btn" data-act="mode" data-m="sandbox">Open the sandbox</button></div></div>`;
- if(N.dbErr)return`<div class="card" style="margin-bottom:20px"><h3>The shared ledger refused a request</h3><p class="note">${esc(N.dbErr)}. Ask the page owner for edit access.</p></div>`;
+ if(N.dbErr)return`<div class="card" style="margin-bottom:20px"><h3>The shared ledger refused a request</h3><p class="note">${esc(N.dbErr)}. ${N.fb?'Check your connection and reload the page.':'Ask the page owner for edit access.'}</p></div>`;
  if(N.loading)return'<p class="note">Loading blocks from the commons…</p>';
  if(N.slow)return'<p class="note">The shared ledger is slow to answer; showing what this node already knows.</p>';
  return'';
@@ -1087,7 +1135,7 @@ function joinDlg(){openDlg(`<h2>Join the commons</h2><p class="note">This makes 
   const k=await ensureKey();const tx=await act('JOIN',{name:fv(fd,'name'),country:fv(fd,'country'),where:fv(fd,'where'),langs:fv(fd,'langs'),bio:fv(fd,'bio'),skills:fv(fd,'skills').split(','),learn:fv(fd,'learn').split(','),agreed:GUIDE},k);if(!tx)return false;
   if(k.label==='Me'||k.label==='New identity'){k.label=fv(fd,'name');store.set('keys',N.keys)}toast('Welcome, '+fv(fd,'name')+'. Your membership is being sealed into the chain.')},null,'Join')}
 function listDlg(opts){opts=opts||{};const m=meM(),V=N.view,sale=opts.sale&&V.sales[opts.sale],auc=!!opts.auction,fixed=auc||sale||opts.gift;
- const causes=Object.values(V.causes).filter(c=>c.active),canPics=N.mode==='sandbox'||!!N.assets,pics=[];
+ const causes=Object.values(V.causes).filter(c=>c.active),canPics=N.mode==='sandbox'||!!N.assets||!!N.fb,pics=[];
  const durs=N.mode==='sandbox'?[[120e3,'2 minutes'],[600e3,'10 minutes'],[3600e3,'1 hour'],[864e5,'1 day']]:[[3600e3,'1 hour'],[864e5,'1 day'],[3*864e5,'3 days'],[7*864e5,'7 days']];
  openDlg(`<h2>${auc?'Start a barter auction':sale?'Add an item to '+esc(sale.title):opts.gift?'Give something away':'New listing'}</h2>
  <label class="f">Life area<select name="sector">${Object.entries(SECTORS).map(([k,x])=>`<option value="${k}" ${(opts.sector||(fixed?'goods':'services'))===k?'selected':''}>${x.l}</option>`).join('')}</select></label>
@@ -1200,21 +1248,31 @@ async function copyText(t,what){try{await navigator.clipboard.writeText(t);toast
 const clip=(s,n)=>{s=String(s??'');return s.length>n?s.slice(0,n-1)+'…':s};
 const saleOk=(L,V)=>!L.sale||!V.sales[L.sale]||saleState(V.sales[L.sale],Date.now())!=='ended';
 const nameOrCause=a=>N.view.causes[a]?N.view.causes[a].title:nameOf(a);
-function imgSrc(ref){if(typeof ref!=='string'||!IMGRE.test(ref))return null;if(ref.startsWith('a:'))return'/_blob/'+ref.slice(2);const d=store.get('img.'+ref.slice(2),null);return typeof d==='string'&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(d)?d:null}
+const PICS=new Map(),picWait=new Map();let picBump=null;
+function loadPic(h){if(picWait.has(h)||!N.storeImpl||!N.storeImpl.getPic)return null;
+ const p=N.storeImpl.getPic(h).then(async d=>{if(typeof d!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d))return;
+  if(hex(await crypto.subtle.digest('SHA-256',unb64(d.slice(d.indexOf(',')+1))))!==h)return;
+  PICS.set(h,d);clearTimeout(picBump);picBump=setTimeout(()=>{if(!dlg.open)render()},120)},()=>{setTimeout(()=>picWait.delete(h),30000)});
+ picWait.set(h,p);return null}
+async function picsReady(id){const L=N.view.listings[id];if(!L||!N.fb)return;
+ const w=(L.imgs||[]).filter(r=>typeof r==='string'&&r.startsWith('f:')&&!PICS.has(r.slice(2))).map(r=>{const h=r.slice(2);loadPic(h);return picWait.get(h)}).filter(Boolean);
+ if(w.length)await Promise.race([Promise.all(w),new Promise(r=>setTimeout(r,2500))])}
+function imgSrc(ref){if(typeof ref!=='string'||!IMGRE.test(ref))return null;if(ref.startsWith('a:'))return'/_blob/'+ref.slice(2);const d=ref.startsWith('f:')?(PICS.get(ref.slice(2))||loadPic(ref.slice(2))):store.get('img.'+ref.slice(2),null);return typeof d==='string'&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(d)?d:null}
 async function shrink(file,max,q){let bm;try{bm=await createImageBitmap(file)}catch(e){throw new Error('That file is not an image this browser can read')}
  const s=Math.min(1,max/Math.max(bm.width,bm.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(bm.width*s));c.height=Math.max(1,Math.round(bm.height*s));
  const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bm,0,0,c.width,c.height);if(bm.close)bm.close();
  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',q));if(!blob)throw new Error('Could not prepare that photo');return{blob,url:c.toDataURL('image/jpeg',q)}}
 async function savePics(pics){const out=[];
  for(const p of pics){
-  if(N.mode==='live'){if(!N.assets)throw new Error('Photo upload needs contributor access to this page');const r=await N.assets.upload(p.blob);const id=r&&String(r.id||'');if(!/^[A-Za-z0-9_.\-]{1,160}$/.test(id))throw new Error('The photo upload failed');out.push('a:'+id)}
+  if(N.mode==='live'&&N.fb){const h=hex(await crypto.subtle.digest('SHA-256',unb64(p.url.slice(p.url.indexOf(',')+1))));await N.storeImpl.putPic(h,p.url);PICS.set(h,p.url);out.push('f:'+h)}
+  else if(N.mode==='live'){if(!N.assets)throw new Error('Photo upload needs contributor access to this page');const r=await N.assets.upload(p.blob);const id=r&&String(r.id||'');if(!/^[A-Za-z0-9_.\-]{1,160}$/.test(id))throw new Error('The photo upload failed');out.push('a:'+id)}
   else{const h=hex(await crypto.subtle.digest('SHA-256',await p.blob.arrayBuffer()));if(!store.set('img.'+h,p.url))throw new Error('Browser storage is full. Try fewer or smaller photos.');out.push('l:'+h)}}
  return out}
 function wirePics(pics,keep){const inp=$('#pics'),pv=$('#picprev');if(!inp||!pv)return;keep=keep||[];
  const draw=()=>{pv.innerHTML=keep.map(r=>{const s=imgSrc(r);return s?`<span><img src="${esc(s)}" alt="Current photo"></span>`:''}).join('')+pics.map((p,i)=>`<span><img src="${esc(p.url)}" alt="New photo ${i+1}"><button type="button" class="x" data-i="${i}" aria-label="Remove photo ${i+1}">×</button></span>`).join('')};
  pv.onclick=e=>{const b=e.target.closest('.x');if(b){pics.splice(Number(b.dataset.i),1);draw()}};
  inp.onchange=async()=>{const room=MAXIMG-keep.length-pics.length,files=[...inp.files].slice(0,Math.max(0,room));inp.value='';if(!files.length&&room<=0){$('#derr').textContent='Up to '+MAXIMG+' photos';return}
-  for(const f of files){try{pics.push(await shrink(f,N.mode==='live'?1280:720,N.mode==='live'?.82:.7))}catch(e){$('#derr').textContent=e.message}}draw()};
+  for(const f of files){try{pics.push(await shrink(f,N.mode==='live'?(N.fb?960:1280):720,N.mode==='live'?(N.fb?.76:.82):.7))}catch(e){$('#derr').textContent=e.message}}draw()};
  draw()}
 function rng(seed){let h=2166136261;for(const c of String(seed))h=Math.imul(h^c.charCodeAt(0),16777619);return()=>{h=Math.imul(h^h>>>15,2246822507);h=Math.imul(h^h>>>13,3266489909);h^=h>>>16;return(h>>>0)/4294967296}}
 const ART_TAG='<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>';
@@ -1446,7 +1504,7 @@ function detailDlg(id){const V=N.view,L=V.listings[id];if(!L)return;const o=V.me
  const aLive=A&&L.active&&now<=A.ends;let acts='';
  if(!own&&m){if(A){if(aLive)acts+=`<button type="button" class="btn" data-act="bid" data-id="${esc(id)}">Place a bid</button>`}else if(L.active&&saleOk(L,V))acts+=`<button type="button" class="btn" data-act="propose" data-id="${esc(id)}">${L.kind==='offer'?(L.hours?'Propose a trade':'Ask for it'):'Offer to help'}</button>`;
   acts+=`<button type="button" class="btn ghost" data-act="msg" data-a="${esc(L.owner)}" data-ref="${esc(id)}">Message ${esc(o?o.name:'the owner')}</button>`}
- if(own&&L.active&&(L.imgs||[]).length<MAXIMG&&(N.mode==='sandbox'||N.assets))acts+=`<button type="button" class="btn ghost" data-act="photos" data-id="${esc(id)}">Add photos</button>`;
+ if(own&&L.active&&(L.imgs||[]).length<MAXIMG&&(N.mode==='sandbox'||N.assets||N.fb))acts+=`<button type="button" class="btn ghost" data-act="photos" data-id="${esc(id)}">Add photos</button>`;
  openDlg(`${gal}<div class="meta"><span class="${PCLS[L.pillar]}">${ICON[L.pillar]}</span>${PILLARS[L.pillar]} · ${L.kind==='offer'?'Offering':'Looking for'}${A?` · ${aLive?'auction closes '+esc(when(A.ends)):A.awarded?'sold at auction':'bidding closed'}`:''}${sale?` · ${esc(sale.title)}`:''}${C?` · hours go to ${esc(C.title)}`:''}</div>
  <h2>${esc(L.title)}</h2>${L.desc?`<p>${esc(L.desc)}</p>`:''}${L.spec?`<p class="spec">${esc(specLine(L))}${L.unit&&L.unit!=='each'?' · '+esc(fmt(L.hours))+' h '+UNITS[L.unit]:''}</p>`:''}${SAFE[L.sector]?`<p class="note safe">${esc(SAFE[L.sector])}</p>`:''}${L.wants?`<p class="wants"><span>Would take:</span> ${esc(L.wants)}</p>`:''}
  <p class="note"><button type="button" class="lnk" data-act="person" data-a="${esc(L.owner)}">${esc(o?o.name:short(L.owner))}</button> · ${esc(place)}</p>
@@ -1975,7 +2033,7 @@ const ACT={
  nzoom:d=>NET.api&&NET.api.zoomBy(Number(d.f)),nreset:()=>NET.api&&NET.api.reset(),
  netpick:d=>{UI.netSel=d.a;NET.api&&NET.api.select(d.a);const s=$('#netside');if(s)s.innerHTML=netSide()},
  netclear:()=>{UI.netSel=null;NET.api&&NET.api.select(null);const s=$('#netside');if(s)s.innerHTML=netSide()},
- detail:d=>detailDlg(d.id),bid:d=>bidDlg(d.id),award:d=>awardDlg(d.id,d.b),photos:d=>photosDlg(d.id),
+ detail:async d=>{await picsReady(d.id);detailDlg(d.id)},bid:d=>bidDlg(d.id),award:d=>awardDlg(d.id,d.b),photos:d=>photosDlg(d.id),
  galpick:(d,el)=>{const im=$('#galmain'),s=el.querySelector('img');if(im&&s)im.src=s.src},
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
  give:d=>giveDlg(d.to),newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
@@ -2033,7 +2091,7 @@ setInterval(()=>{if(route()==='trades'&&!dlg.open&&meM()&&Object.values(N.view.t
  applyAppearance();
  const g={v:PROTO,height:0,prev:'0'.repeat(64),ts:GEN_TS,miner:'genesis',txs:[],nonce:0};g.hash=await hdr(g,await rootOf([]));N.genesis=g;
  N.cu=window.claude&&typeof window.claude.use==='function'?window.claude.use:null;
- if(!N.cu){N.db=null;if(N.mode==='live')N.mode='sandbox'}
+ if(!N.cu){if(FB_URL){N.fb=true;N.db=true}else{N.db=null;if(N.mode==='live')N.mode='sandbox'}}
  if(!store.get('welcomed',false))welcomeDlg();
  await startMode(N.mode);
  if(N.cu){
