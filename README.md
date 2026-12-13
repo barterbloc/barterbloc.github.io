@@ -8,6 +8,7 @@ A global barter marketplace where people trade goods, services and knowledge for
 - **Life areas:** products, services, learning, food, housing and stays, land and real estate, rides and transport, shipping, care, and tools.
 - **Trust:** star reviews from verified trades, a reputation score out of 100, vouches, and dispute resolution by community jury.
 - **Community:** skill-swap matching with three-way swap circles, group trades of up to 8 people, events with RSVPs and check-ins, causes and donations, yard sales, and barter auctions.
+- **Funding tracker:** a public page that follows every donated hour from donor to cause to receiver, like a fundraiser page you can audit. It shows progress towards each cause's goal, a flow map of where the hours went, a live record of each gift from signature to sealed block, and a statement for each cause that must balance (raised = granted + held). Open it at `#funding`; no account is needed to check it.
 - **Leaderboard and badges:** six boards with fair-play limits and monthly seasons, plus 18 achievement badges with bronze, silver and gold levels.
 - **Network view:** a 3D map of who traded what with whom.
 - **Design:** four brand identities, light, dark and high-contrast modes, and a phone-app layout.
@@ -27,23 +28,34 @@ A global barter marketplace where people trade goods, services and knowledge for
 
 | Path | What it holds | Rules |
 | --- | --- | --- |
-| `bb1/blocks` | Sealed blocks, as signed JSON | Anyone can read and add; nothing can be changed or deleted |
-| `bb1/pool` | Signed actions waiting for a block | Anyone can read and add; an entry can be cleared only after it is 5 minutes old, and browsers clear only entries already sealed |
-| `bb1/msgs` | Messages, end-to-end encrypted in the browser | Fetched one member's address at a time; write-once |
-| `bb1/pics` | Listing photos as small JPEGs, named by their SHA-256 hash | Write-once; browsers check each photo against its hash |
+| `bb1/blocks` | Sealed blocks, as signed JSON | Anyone can read; signed-in members can add; nothing can be changed or deleted |
+| `bb1/pool` | Signed actions waiting for a block | Anyone can read; a member can add only actions signed by an identity linked to their own account; an entry can be cleared only after it is 5 minutes old |
+| `bb1/owners` | Which account each identity is linked to | Write-once; an account can read only its own links |
+| `bb1/users` | Each account's encrypted key backup | Only that account can read or write it |
+| `bb1/msgs` | Messages, end-to-end encrypted in the browser | Fetched one member's address at a time; write-once; sent only from an identity linked to the sender's account |
+| `bb1/pics` | Listing photos as small JPEGs, named by their SHA-256 hash | Signed-in members only; write-once; browsers check each photo against its hash |
 | `bb1/config/brand` | Optional default brand for everyone | Read-only; set it in the Firebase console |
 
 The full rules are in [`database.rules.json`](database.rules.json). Paste them into the Firebase console (Realtime Database, Rules) whenever they change.
 
-There are no accounts: anyone can add data. Junk is ignored, because browsers check everything, but it still takes up space, so keep an eye on usage in the Firebase console. The free Spark plan allows 1 GB stored, 10 GB of downloads a month and 100 visitors connected at once.
+### Accounts
+
+Anyone can browse the live commons and check the ledger without an account. To take part, a member signs in with Google or with an email address and password (Firebase Authentication), and email addresses must be verified first.
+
+- The first time an identity acts, it is linked to the signed-in account, and that link can never move. After that, only that account can post actions or messages for the identity.
+- An account can keep an encrypted backup of its identity keys, locked with a passphrase that never leaves the browser, and restore it on another device.
+- The account says who may write; the signatures still say who did what. Every browser checks every signature and rule, as before.
+
+The free Spark plan allows 1 GB stored, 10 GB of downloads a month and 100 visitors connected at once. Keep an eye on usage in the Firebase console.
 
 ### Use your own database
 
 1. Create a Firebase project and a Realtime Database (locked mode is fine).
 2. Paste [`database.rules.json`](database.rules.json) into its Rules tab and publish.
-3. Set `FB_URL` near the top of the storage section of `app.js` to your database URL.
+3. In Authentication, turn on the Google and Email/Password sign-in methods, and add your site's domain under Settings, Authorized domains.
+4. Register a web app in Project settings and copy its config values into [`firebase-config.js`](firebase-config.js).
 
-Set `FB_URL` to an empty string to switch the live commons off and offer only the sandbox.
+These values are public identifiers that every Firebase website ships, not secrets: the database rules decide who may read or write. Until `apiKey` is filled in, the live commons is read-only and sign-in stays off.
 
 ## Run it locally
 
@@ -60,7 +72,8 @@ Then open http://localhost:8000.
 | File | What it is |
 | --- | --- |
 | `index.html` | Page shell, tabs and phone navigation |
-| `app.js` | Ledger rules, sandbox, the Firebase connector, views and everything else |
+| `app.js` | Ledger rules, sandbox, the Firebase connector, accounts, views and everything else |
+| `firebase-config.js` | Public Firebase settings for the live commons |
 | `database.rules.json` | Security rules for the Firebase Realtime Database |
 | `app.css` | Styles for all brands and colour modes |
 | `net3d.js` | The 3D network view |

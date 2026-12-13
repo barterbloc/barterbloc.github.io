@@ -377,7 +377,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo6',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo7',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -396,7 +396,7 @@ async function validate(path,base){
  let S,start,prev;
  if(base){S=structuredClone(base.S);start=base.from;prev=path[start-1]||N.genesis}else{S=emptyState();start=0;prev=N.genesis}
  for(let i=start;i<path.length;i++){const b=path[i];
-  try{await checkBlock(b,prev);for(const tx of b.txs){applyTx(S,tx,true,b.ts);S.txIndex[tx.id]=b.height}}
+  try{await checkBlock(b,prev);for(const tx of b.txs){const f0=S.flows.length;applyTx(S,tx,true,b.ts);S.txIndex[tx.id]=b.height;for(let i=f0;i<S.flows.length;i++){S.flows[i].blk=b.height;S.flows[i].tx=tx.id}}}
   catch(e){if(e.message!=='future')N.bad.add(b.hash);throw e}
   prev=b}
  return S}
@@ -420,7 +420,7 @@ async function resolve(){
 }
 function recomputeView(){
  const V=structuredClone(N.state),now=Date.now();N.poolErr={};
- [...N.pool.values()].sort((a,b)=>a.ts-b.ts).forEach(tx=>{if(N.state.txIndex[tx.id])return;try{applyTx(V,tx,false,now)}catch(e){N.poolErr[tx.id]=e.message}});
+ [...N.pool.values()].sort((a,b)=>a.ts-b.ts).forEach(tx=>{if(N.state.txIndex[tx.id])return;const f0=V.flows.length;try{applyTx(V,tx,false,now);for(let i=f0;i<V.flows.length;i++)V.flows[i].tx=tx.id}catch(e){N.poolErr[tx.id]=e.message;V.flows.length=f0}});
  N.view=V;
 }
 function pruneIncluded(){
@@ -430,7 +430,7 @@ function pruneIncluded(){
  if(drop.length&&N.storeImpl)N.storeImpl.dropTxs(drop).catch(()=>{});
 }
 let mineTimer=null;
-function scheduleMine(){clearTimeout(mineTimer);if(!N.auto||N.mining||!N.storeImpl)return;if(!readyTxs(Date.now()).length)return;mineTimer=setTimeout(()=>mine(),700+Math.random()*2300)}
+function scheduleMine(){clearTimeout(mineTimer);if(!N.auto||N.mining||!N.storeImpl||needAcct())return;if(!readyTxs(Date.now()).length)return;mineTimer=setTimeout(()=>mine(),700+Math.random()*2300)}
 function readyTxs(ts){const V=structuredClone(N.state),out=[];
  [...N.pool.values()].sort((a,b)=>a.ts-b.ts).forEach(tx=>{if(N.state.txIndex[tx.id]||out.length>=MAXTX)return;try{applyTx(V,tx,true,ts);out.push(tx)}catch(e){}});return out}
 async function mine(given){
@@ -452,23 +452,45 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb6.'+k,null)||[];
+ const load=k=>store.get('sb7.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb6.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb6.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb6.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb7.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb7.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb7.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb6.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb7.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
 // which keeps one WebSocket per tab for everything. The database only stores and relays: every browser
 // still checks every signature, block and rule itself. Its rules (database.rules.json) make blocks,
 // messages and photos write-once, so nobody can rewrite history there either.
-const FB_URL='https://barterbloc-ec5f1-default-rtdb.firebaseio.com',FB_ROOT='bb1',FB_SDK='https://www.gstatic.com/firebasejs/11.10.0/';
+// Settings come from firebase-config.js. Without an API key the live commons can be read but not joined.
+const FBC=window.BARTERBLOC_FIREBASE||{},FB_URL=FBC.databaseURL||'https://barterbloc-ec5f1-default-rtdb.firebaseio.com',FB_ROOT='bb1',FB_SDK='https://www.gstatic.com/firebasejs/11.10.0/',FB_AUTH=/^AIza[\w-]{20,}$/.test(String(FBC.apiKey||'').trim());
 let fbLib=null;
-function fbLoad(){return fbLib||(fbLib=Promise.all([import(FB_SDK+'firebase-app.js'),import(FB_SDK+'firebase-database.js')]).then(([A,D])=>({D,db:D.getDatabase(A.initializeApp({databaseURL:FB_URL},'barterbloc'))}),e=>{fbLib=null;throw new Error('Could not load the database library')}))}
+function fbLoad(){return fbLib||(fbLib=Promise.all([import(FB_SDK+'firebase-app.js'),import(FB_SDK+'firebase-database.js'),FB_AUTH?import(FB_SDK+'firebase-auth.js'):null]).then(([A,D,U])=>{
+  const app=A.initializeApp(FB_AUTH?{apiKey:String(FBC.apiKey).trim(),authDomain:FBC.authDomain,databaseURL:FB_URL,projectId:FBC.projectId,appId:FBC.appId}:{databaseURL:FB_URL},'barterbloc');
+  const auth=U?U.getAuth(app):null;return{D,U,auth,db:D.getDatabase(app)}},e=>{fbLib=null;throw new Error('Could not load the database library')}))}
+async function fbGet(p){const {D,db}=await fbLoad();return(await D.get(D.ref(db,FB_ROOT+'/'+p))).val()}
+async function fbPut(p,v){const {D,db}=await fbLoad();await D.set(D.ref(db,FB_ROOT+'/'+p),v)}
+
+// ================= accounts (Firebase Auth) =================
+// Anyone may read the live commons. Every write needs a signed-in account with a confirmed email,
+// and the database accepts actions only for member identities (key pair addresses) that this
+// account claimed first, in bb1/owners/<address>. The private keys still never leave the browser.
+const signedIn=()=>!!(N.fbUser&&N.fbUser.emailVerified);
+const needAcct=()=>N.mode==='live'&&!!N.fb&&!signedIn();
+const permErr=e=>/permission/i.test(String(e&&(e.code||e.message)||''));
+function acctError(msg,kind){const e=new Error(msg);e[kind||'acct']=true;return e}
+const CLAIMED=new Map();
+async function claimAddr(addr){
+ if(!signedIn())throw acctError(!FB_AUTH?'Accounts are not switched on for this site yet':N.fbUser?'Confirm your email address first':'Sign in to take part in the live commons');
+ const uid=N.fbUser.uid;if(CLAIMED.get(addr)===uid)return;
+ const taken=()=>acctError('This identity is linked to a different account. Sign in with that account, or make a new identity in the Wallet.','owner');
+ let cur;try{cur=await fbGet('owners/'+addr)}catch(e){if(permErr(e))throw taken();throw e}
+ if(cur!==uid){try{await fbPut('owners/'+addr,uid)}catch(e){if(permErr(e))throw taken();throw e}}
+ CLAIMED.set(addr,uid)}
 function FireStore(){
  const open=[],inPool=new Set(),poolT=new Map();let poolIn,poolReady=new Promise(r=>poolIn=r);
  const dec=v=>{if(typeof v!=='string')return null;try{const o=JSON.parse(v);return o&&typeof o==='object'&&!Array.isArray(o)?o:null}catch(e){return null}};
@@ -487,7 +509,7 @@ function FireStore(){
  async function get(p){const {D,db}=await fbLoad();return(await D.get(at(D,db,p))).val()}
  // Sealed actions leave the pool once they are 5 minutes old (the rules refuse earlier deletes).
  // Any visitor sweeps a few at a time, so the pool stays small without a server of our own.
- async function sweep(){if(N.storeImpl!==self)return;const {D,db}=await fbLoad();
+ async function sweep(){if(N.storeImpl!==self||!signedIn())return;const {D,db}=await fbLoad();
   const off=await new Promise(r=>{try{D.onValue(D.ref(db,'.info/serverTimeOffset'),s=>r(Number(s.val())||0),()=>r(0),{onlyOnce:true})}catch(e){r(0)}});
   const cut=Date.now()+off-330000;let n=0;
   for(const [id,t] of poolT){if(n>=40)break;if(t<cut&&typeof N.state.txIndex[id]==='number'){n++;poolT.delete(id);D.remove(at(D,db,'pool/'+id)).catch(()=>{})}}}
@@ -501,10 +523,12 @@ function FireStore(){
    get('config/brand').then(b=>{N.houseBrand=BRANDS[b]?b:null;applyAppearance()},()=>{})},
   putBlock:b=>once('blocks/'+b.hash,{j:JSON.stringify(plain(b))},'blocks/'+b.hash+'/j'),
   // pending actions are resent on every visit until sealed: skip the ones the pool already holds
-  putTx:async t=>{await Promise.race([poolReady,new Promise(r=>setTimeout(r,8000))]);if(inPool.has(t.id))return;inPool.add(t.id);return once('pool/'+t.id,D=>({j:JSON.stringify(plain(t)),t:D.serverTimestamp()}),'pool/'+t.id+'/j')},
-  dropTxs:ids=>Promise.all(ids.map(id=>fbLoad().then(({D,db})=>D.remove(at(D,db,'pool/'+id))).catch(()=>{}))),
+  // each entry names its signer (f), so the rules can check that this account owns that identity
+  putTx:async t=>{await Promise.race([poolReady,new Promise(r=>setTimeout(r,8000))]);if(inPool.has(t.id))return;inPool.add(t.id);
+   try{await claimAddr(t.from);return await once('pool/'+t.id,D=>({j:JSON.stringify(plain(t)),t:D.serverTimestamp(),f:t.from}),'pool/'+t.id+'/j')}catch(e){inPool.delete(t.id);throw e}},
+  dropTxs:ids=>!signedIn()?Promise.resolve():Promise.all(ids.map(id=>fbLoad().then(({D,db})=>D.remove(at(D,db,'pool/'+id))).catch(()=>{}))),
   watchMsgs(addr,cb){const by=k=>(D,db)=>D.query(at(D,db,'msgs'),D.orderByChild(k),D.equalTo(addr));const u=[stream(by('to'),cb,null),stream(by('from'),cb,null)];return()=>u.forEach(f=>f())},
-  putMsg:m=>put('msgs/'+m.id,{j:JSON.stringify(plain(m)),to:m.to,from:m.from}),
+  putMsg:async m=>{await claimAddr(m.from);return put('msgs/'+m.id,{j:JSON.stringify(plain(m)),to:m.to,from:m.from})},
   putPic:(h,url)=>once('pics/'+h,url,'pics/'+h),
   getPic:h=>get('pics/'+h),
   stop(){open.splice(0).forEach(f=>f())}};
@@ -539,7 +563,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb6.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb7.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -559,6 +583,7 @@ function setMe(addr){store.set('me.'+N.mode,addr);pickMe();UI.limit=PAGE;UI.thre
 async function ensureKey(){if(N.me&&!N.view.members[N.me.addr])return N.me;const k=await newKey('Me');N.keys.push(k);if(!store.set('keys',N.keys))toast('This browser cannot save keys. Back up your key from the Wallet.','err');setMe(k.addr);return k}
 async function act(type,data,key){
  key=key||N.me;if(!key){toast('Create an identity first','err');return null}
+ if(N.mode==='live'&&N.fb){if(!signedIn()){acctBlock();return null}try{await claimAddr(key.addr)}catch(e){if(e.owner||e.acct){acctNote(e.message);return null}}}
  const tx=await makeTx(key,type,data);
  const V=structuredClone(N.view);
  try{applyTx(V,tx,false,Date.now())}catch(e){const de=dlg.open&&document.getElementById('derr');if(de)de.textContent=e.message;else toast(e.message,'err');return null}
@@ -578,7 +603,7 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo6',K);
+ N.demo=K;store.set('demo7',K);
  const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
  for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],agreed:GUIDE});
@@ -679,7 +704,7 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo6',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo7',N.demo);
  const [lu,wa,ha,om]=K2;
  for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
@@ -699,6 +724,39 @@ async function seedSandbox(){
  await deal(me,om,OM,1,5,['Patient','Kind'],'I can write my name in Arabic now.');
  await deal(om,pr,P1,2,5,['Skilled','Clear'],'A short, useful list of fixes.');
  await add(wa,'GIVE',{to:c1.id,hours:2,note:'For the school garden.'});
+ await mine(txs.splice(0));
+ // philanthropy: two more causes, endorsements, paid sessions, then gifts and grants sized to real balances
+ const c3=await add(wa,'CAUSE',{title:'First-aid kits for Nairobi schools',desc:'A stocked kit and a one-hour training for every class in six primary schools. Grants thank the trainers and the volunteers who pack the kits.',where:'Nairobi',goal:16});
+ const c4=await add(lu,'CAUSE',{title:'Belo Horizonte tool library',desc:'Salvaged tools, repaired and lent free to neighbours. Grants thank the volunteers who fix and lend them.',where:'Belo Horizonte',goal:12});
+ for(const k of [jo,ha])await add(k,'ENDORSE',{cause:c2.id});
+ for(const k of [am,pr,so])await add(k,'ENDORSE',{cause:c3.id});
+ for(const k of [te,om])await add(k,'ENDORSE',{cause:c4.id});
+ await deal(ha,te,T1,1,5,['Patient','Kind'],'A lovely first lesson.');
+ await deal(jo,ha,HA,1.5,5,['Skilled','Punctual'],'My workshop photos look professional now.');
+ await deal(te,lu,LU,1,5,['Skilled','Clear'],'Sharp chisels at last.');
+ await deal(me,pr,P1,2,5,['Clear','Skilled'],'Fast, useful advice.');
+ await deal(pr,ha,HA,1.5,5,['Skilled','Kind'],'Lovely shots of my prints.');
+ await deal(jo,om,OM,1,5,['Patient','Clear'],'Hard work, great fun.');
+ await deal(me,lu,LU,1,4,['Clear'],'Good basics, well explained.');
+ await mine(txs.splice(0));
+ const bal={};for(const k of N.demo)bal[k.addr]=Math.floor(Math.max(0,(N.state.members[k.addr]||{}).bal||0)*4)/4;
+ const gift=async(k,c,h,note)=>{h=Math.min(h,bal[k.addr]);if(h<0.25)return;bal[k.addr]-=h;await add(k,'GIVE',{to:c.id,hours:h,note})};
+ await gift(ha,c3,1,'Gloves and bandages for the kits.');await gift(ha,c2,1,'Firewood for the first bake.');await gift(ha,c4,0.5,'Oil for the old hand planes.');
+ await gift(pr,c3,1,'From my website reviews this month.');await gift(pr,c1,0.5,'Seeds and string for the beds.');
+ await gift(lu,c3,1,'For the trainers.');await gift(lu,c1,0.5,'Hinges for the compost bins.');
+ await gift(wa,c1,0.5,'More for the garden.');await gift(wa,c4,0.5,'For the tool library.');
+ await gift(om,c2,0.5,'Bread for the neighbours.');await gift(om,c3,0.5,'For the school in Mathare.');
+ await gift(te,c4,0.5,'A chisel set for the library.');
+ await gift(pr,{id:so.addr},0.5,'Thank you for the bread on planting day.');await gift(ha,{id:me.addr},0.5,'For the seedlings you shared.');
+ await mine(txs.splice(0));
+ const cb={};for(const c of [c1,c2,c3,c4]){const s=N.state.causes[c.id];cb[c.id]=s&&s.verified?s.bal:0}
+ const grant=async(k,c,to,h,note)=>{h=Math.min(h,Math.floor(cb[c.id]*4)/4);if(h<0.25)return;cb[c.id]-=h;await add(k,'GRANT',{cause:c.id,to:to.addr,hours:h,note})};
+ await grant(wa,c3,pr,1,'Designed the printed first-aid poster for classrooms.');
+ await grant(wa,c3,ha,0.5,'Photographed the training day for the school newsletter.');
+ await grant(wa,c3,om,0.5,'Translated the kit leaflet into Arabic and French.');
+ await grant(am,c1,lu,1,'Built two raised beds from salvaged wood.');
+ await grant(am,c1,so,0.5,'Baked bread for the planting day.');
+ await grant(so,c2,jo,1,'Welded the oven door.');
  await mine(txs.splice(0));
  const say=async(a,b,text,ref,mins)=>{try{await N.storeImpl.putMsg(await sealMsg(a,b.addr,text,ref,Date.now()-mins*60e3))}catch(e){}};
  await say(pr,so,'Hi Sofia, the review of your bakery site is in your inbox. Could you confirm the trade when you have a moment?',tE.id,50);
@@ -747,7 +805,7 @@ function applyAppearance(){
 const nameOf=a=>{const m=N.view.members[a];return m?m.name:/^bb[0-9a-f]{38}$/.test(a)?short(a):'a node'};
 const isMe=a=>!!N.me&&N.me.addr===a;
 const meM=()=>N.me&&N.view.members[N.me.addr];
-const VIEWNAMES=['market','life','skills','events','auctions','sales','give','inbox','trades','network','wallet','people','leaders','ledger','guide'];
+const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','inbox','trades','network','wallet','people','leaders','ledger','guide'];
 function route(){const v=(location.hash||'#market').slice(1);return VIEWNAMES.includes(v)?v:'market'}
 function render(){
  const f=document.activeElement,fid=f&&f.id,sel=f&&f.selectionStart;
@@ -765,6 +823,7 @@ function renderTop(){
  $('#mLive').setAttribute('aria-pressed',N.mode==='live');$('#mSand').setAttribute('aria-pressed',N.mode==='sandbox');
  const s=$('#idsel'),L=idList();
  s.innerHTML=(L.length?'':'<option value="">No identity yet</option>')+L.map(k=>{const m=N.view.members[k.addr];return`<option value="${esc(k.addr)}" ${isMe(k.addr)?'selected':''}>${esc(m?m.name:(k.label||'Unnamed')+' (not joined)')}${N.demo.includes(k)?' · demo':''}</option>`}).join('')+'<option value="__new">+ New identity…</option>';
+ const ab=$('#acctBtn');if(ab){const on=!!N.fb&&N.mode==='live';ab.hidden=!on||!N.acctReady;if(on){const u=N.fbUser,ok=signedIn(),t=ok?'Your account: '+(u.email||u.displayName||'signed in'):u?'Confirm your email':'Sign in';ab.className='acctb'+(ok?' in':'');ab.title=t;ab.setAttribute('aria-label',t);ab.textContent=ok?(String(u.displayName||u.email||'?').trim()[0]||'?').toUpperCase():u?'Confirm email':'Sign in'}}
  const m=meM();$('#bal').textContent=m?sfmt(m.bal)+' h':'0 h';$('#bal').title=m?`Time balance. Credit limit −${limitOf(m)} h.`:'Time balance';
  const V=N.view.stats,mem=Object.values(N.view.members),countries=new Set(mem.map(x=>x.country).filter(Boolean)).size;
  $('#stats').innerHTML=[[mem.length,'members'],[countries,'countries'],[fmt(V.hours),'hours exchanged'],[V.swaps,'direct swaps'],[V.kudos,'reviews'],[fmt(V.donated),'hours donated'],[N.best.length,'blocks']].map(([n,l])=>`<div><b>${esc(n)}</b>${l}</div>`).join('');
@@ -812,6 +871,7 @@ function connecting(){
  if(N.dbErr)return`<div class="card" style="margin-bottom:20px"><h3>The shared ledger refused a request</h3><p class="note">${esc(N.dbErr)}. ${N.fb?'Check your connection and reload the page.':'Ask the page owner for edit access.'}</p></div>`;
  if(N.loading)return'<p class="note">Loading blocks from the commons…</p>';
  if(N.slow)return'<p class="note">The shared ledger is slow to answer; showing what this node already knows.</p>';
+ if(N.fb&&FB_AUTH&&N.acctReady&&!signedIn()&&meM())return`<div class="card acctnote"><p>${N.fbUser?'Confirm your email address to trade, post and send messages.':'You are signed out. Sign in to trade, post and send messages.'}</p><button class="btn sm" data-act="acct">${N.fbUser?'Confirm email':'Sign in'}</button></div>`;
  return'';
 }
 const countryOpts=(sel,anyLabel)=>`<option value="">${anyLabel}</option>`+COUNTRY_LIST.map(([c,n])=>`<option value="${c}" ${c===sel?'selected':''}>${esc(n)}</option>`).join('');
@@ -819,7 +879,7 @@ const usedCountryOpts=(sel,anyLabel)=>{const used=new Set(Object.values(N.view.m
 const VIEWS={
  market(){
   const V=N.view,m=meM();let h=connecting();
-  if(!m&&!(N.mode==='live'&&!N.db))h+=`<section class="card join"><div><h2>Join this commons</h2><p>${N.mode==='sandbox'?'Create your own member, or pick a demo neighbour from the menu at the top to act as them.':'Pick a name and you get a key pair made in this browser. Your private key never leaves it.'}</p></div><div><button class="btn" data-act="join">Create my membership</button></div></section>`+pillarsCard();
+  if(!m&&!(N.mode==='live'&&!N.db))h+=`<section class="card join"><div><h2>Join this commons</h2><p>${N.mode==='sandbox'?'Create your own member, or pick a demo neighbour from the menu at the top to act as them.':N.fb&&!FB_AUTH?'Accounts are not switched on for this site yet, so the live commons is read-only for now. You can try everything in the sandbox meanwhile.':N.fb&&!signedIn()?'Sign in with Google or an email address, then pick a name. You get a key pair made in this browser, and your private key never leaves it.':'Pick a name and you get a key pair made in this browser. Your private key never leaves it.'}</p></div><div class="acts">${N.mode==='live'&&N.fb&&!FB_AUTH?'<button class="btn" data-act="mode" data-m="sandbox">Open the sandbox</button>':N.mode==='live'&&N.fb&&!signedIn()?'<button class="btn" data-act="join">Sign in to join</button>':'<button class="btn" data-act="join">Create my membership</button>'+(N.mode==='live'&&N.fb?'<button class="btn ghost" data-act="cloudload">Restore from my account</button>':'')}</div></section>`+pillarsCard();
   if(m){const ms=matches(V,N.me.addr);if(ms.length)h+=`<h2>Barter matches for you</h2><div class="mrow">${ms.map(x=>`<div class="match ${x.two?'two':''}"><b>${esc(x.L.title)}</b><small>${esc(x.why)} · ${esc(nameOf(x.L.owner))}</small><button class="btn sm ${x.two?'':'sea'}" data-act="propose" data-id="${esc(x.L.id)}">${x.L.kind==='offer'?'Propose a trade':'Offer to help'}</button></div>`).join('')}</div>`}
   const q=UI.q.toLowerCase(),myC=m&&m.country;
   let list=Object.values(V.listings).filter(L=>{if(!L.active)return false;if(UI.sector&&L.sector!==UI.sector)return false;if(L.auction&&Date.now()>L.auction.ends)return false;if(!saleOk(L,V))return false;if(L.hidden&&!UI.showHidden)return false;const o=V.members[L.owner]||{};
@@ -875,7 +935,7 @@ const VIEWS={
   <h3 style="margin-top:14px">Keep your key safe</h3>
   <p class="note">Your private key lives only in this browser. Anyone holding it can act as you, and nobody can recover it for you.</p>
   <div class="acts"><button class="btn ghost sm" data-act="copykey">Copy key backup</button><button class="btn ghost sm" data-act="importkey">Import a key</button><button class="btn ghost sm" data-act="newid">New identity</button></div>
-  ${N.mode==='live'&&N.db&&N.user?`<div class="acts"><button class="btn sea sm" data-act="cloudsave">Save encrypted to my account</button><button class="btn ghost sm" data-act="cloudload">Restore from my account</button></div><p class="note">Encrypted in this browser with your passphrase before it is saved in your private space. Nobody else, including the page owner, can read it.</p>`:''}
+  ${N.mode==='live'&&(N.fb?FB_AUTH:N.db&&N.user)?(N.fb&&!signedIn()?`<p class="note"><button class="lnk" data-act="acct">Sign in</button> to keep an encrypted backup of your keys in your account.</p>`:`<div class="acts"><button class="btn sea sm" data-act="cloudsave">Save encrypted to my account</button><button class="btn ghost sm" data-act="cloudload">Restore from my account</button></div><p class="note">Encrypted in this browser with your passphrase before it is saved ${N.fb?'to your account':'in your private space'}. Nobody else, including the ${N.fb?'site':'page'} owner, can read it.</p>`):''}
   </section></div>`;
   if(m)h+=`<div class="cols" style="margin-top:24px">${repSection(k.addr,true)}${reviewsSection(k.addr,true)}</div><div style="margin-top:24px">${badgesSection(k.addr,true)}</div>`;
   h+=`<div class="cols" style="margin-top:24px">`;
@@ -921,6 +981,7 @@ const VIEWS={
  auctions(){return viewAuctions()},
  sales(){return viewSales()},
  give(){return viewGive()},
+ funding(){return viewFunding()},
  inbox(){return viewInbox()},
  guide(){return GUIDE_HTML()}
 };
@@ -1122,7 +1183,7 @@ function openDlg(html,onSubmit,onInput,okLabel,noCancel){
  if(!dlg.open)dlg.showModal();const first=f.querySelector('input:not([type=radio]):not([type=checkbox]),select,textarea');first&&first.focus()}
 const fv=(fd,k)=>String(fd.get(k)||'').trim();
 const radio=(n,v,l,c)=>`<label><input type="radio" name="${n}" value="${v}" ${c?'checked':''}> ${l}</label>`;
-function joinDlg(){openDlg(`<h2>Join the commons</h2><p class="note">This makes a key pair in your browser and records your membership on the ledger. Everything you sign is public to members.</p>
+function joinDlg(){if(needAcct()){signInDlg(()=>{if(!meM())joinDlg()});return}openDlg(`<h2>Join the commons</h2><p class="note">This makes a key pair in your browser and records your membership on the ledger. Everything you sign is public to members.</p>
  <label class="f">Name<input name="name" maxlength="40" required autocomplete="nickname"></label>
  <div class="row2"><label class="f">Country<select name="country">${countryOpts('','Choose…')}</select></label><label class="f">Town or area<input name="where" maxlength="60" placeholder="Optional"></label></div>
  <div class="row2"><label class="f">Languages<input name="langs" maxlength="80" placeholder="English, Swahili"></label><label class="f">Skills<input name="skills" placeholder="cooking, guitar, plumbing"></label></div>
@@ -1229,16 +1290,92 @@ function appearanceDlg(){
  openDlg(html(),async()=>{},null,'Done',true);dlg.refresh=()=>{const f=dlg.querySelector('form');if(f&&dlg.open){const err=f.querySelector('#derr');f.querySelectorAll(':scope > :not(.dlg-acts):not(#derr)').forEach(x=>x.remove());err.insertAdjacentHTML('beforebegin',html())}}}
 async function deriveKey(pass,salt){const base=await crypto.subtle.importKey('raw',te.encode(pass),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 async function backupDoc(){const uid=await N.user.id();return N.db.collection('data/users/'+uid).doc('keys')}
+async function backupGet(){if(N.fb){if(!signedIn())throw new Error('Sign in first');try{return await fbGet('users/'+N.fbUser.uid+'/keys')}catch(e){throw new Error(permErr(e)?'Your account could not open its backup. Sign out, sign in again and retry.':'Could not reach your account. Check your connection.')}}
+ const s=await(await backupDoc()).get();return s.exists?s.data():null}
+async function backupPut(d){if(N.fb){if(!signedIn())throw new Error('Sign in first');try{return await fbPut('users/'+N.fbUser.uid+'/keys',d)}catch(e){throw new Error(permErr(e)?'Your account refused the backup. Sign out, sign in again and retry.':'Could not reach your account. Check your connection.')}}
+ return(await backupDoc()).set(d)}
 function cloudSaveDlg(){openDlg(`<h2>Save encrypted backup</h2><p class="note">Your ${N.keys.length} key${N.keys.length===1?'':'s'} will be encrypted here with your passphrase, then saved in your private space. If you forget the passphrase, the backup cannot be opened.</p>
  <label class="f">Passphrase<input name="p1" type="password" minlength="10" autocomplete="new-password"></label><label class="f">Repeat passphrase<input name="p2" type="password" autocomplete="new-password"></label>`,async fd=>{
  const p=String(fd.get('p1')||'');if(p.length<10)throw new Error('Use at least 10 characters');if(p!==String(fd.get('p2')||''))throw new Error('The passphrases do not match');if(!N.keys.length)throw new Error('No keys to back up');
  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),k=await deriveKey(p,salt);
  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},k,te.encode(JSON.stringify(N.keys)));
- await(await backupDoc()).set({v:1,salt:b64(salt),iv:b64(iv),ct:b64(ct),count:N.keys.length,at:Date.now()});toast('Encrypted backup saved')},null,'Encrypt and save')}
-function cloudLoadDlg(){openDlg(`<h2>Restore from my account</h2><label class="f">Passphrase<input name="p" type="password" autocomplete="current-password"></label>`,async fd=>{
- const snap=await(await backupDoc()).get();if(!snap.exists)throw new Error('No backup saved yet');const d=snap.data();
+ await backupPut({v:1,salt:b64(salt),iv:b64(iv),ct:b64(ct),count:N.keys.length,at:Date.now()});toast('Encrypted backup saved')},null,'Encrypt and save')}
+function cloudLoadDlg(then,intro){openDlg(`<h2>${intro?'Welcome back':'Restore from my account'}</h2>${intro?`<p>${esc(intro)}</p>`:''}<label class="f">Passphrase<input name="p" type="password" autocomplete="current-password"></label>`,async fd=>{
+ const d=await backupGet();if(!d||!d.ct)throw new Error('No backup saved yet');
  let keys;try{const k=await deriveKey(String(fd.get('p')||''),unb64(d.salt));keys=JSON.parse(td.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(d.iv)},k,unb64(d.ct))))}catch(e){throw new Error('Wrong passphrase')}
- let n=0;for(const k of keys){try{await addKey(k);n++}catch(e){}}pickMe();render();toast(`Restored ${n} key${n===1?'':'s'}`)},null,'Restore')}
+ let n=0;for(const k of keys){try{await addKey(k);n++}catch(e){}}pickMe();render();toast(`Restored ${n} key${n===1?'':'s'}`);if(typeof then==='function')setTimeout(then)},null,'Restore')}
+
+// ----- sign-in, email confirmation, account menu -----
+const GICON='<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+const EMAIL_RE=/^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+function authMsg(e){const c=String(e&&e.code||'').replace(/^auth\//,''),bad='That email and password do not match an account.',pop='The Google window closed before sign-in finished.',key='Sign-in is not set up correctly on this site: the API key is not valid.';
+ const M={'invalid-credential':bad,'invalid-login-credentials':bad,'wrong-password':bad,'user-not-found':bad,
+  'email-already-in-use':'There is already an account with this email. Choose "I have an account" to sign in.','weak-password':'Choose a longer password, at least 8 characters.','invalid-email':'Enter a valid email address.','missing-password':'Enter your password.',
+  'popup-closed-by-user':pop,'cancelled-popup-request':pop,'popup-blocked':'Your browser blocked the Google window. Allow pop-ups for this site, then try again.',
+  'too-many-requests':'Too many attempts. Wait a few minutes, then try again.','network-request-failed':'Could not reach the sign-in service. Check your connection.',
+  'unauthorized-domain':'Sign-in is not allowed on this web address yet. The site owner can add it in Firebase under Authentication, Settings, Authorized domains.','operation-not-allowed':'This way of signing in is switched off for this site.',
+  'account-exists-with-different-credential':'This email already has an account that signs in another way. Use that way instead.','user-disabled':'This account has been switched off.',
+  'invalid-api-key':key,'api-key-not-valid.-please-pass-a-valid-api-key.':key,'requires-recent-login':'Please sign out and sign in again first.'};
+ return M[c]||('Sign-in did not work'+(c?' ('+c+')':'')+'. Please try again.')}
+function acctNote(msg){const de=dlg.open&&document.getElementById('derr');if(de)de.textContent=msg;else toast(msg,'err')}
+function acctBlock(){const de=dlg.open&&document.getElementById('derr'),u=N.fbUser;
+ const msg=!FB_AUTH?'Accounts are not switched on for this site yet, so the live commons is read-only.':u?'Confirm your email address to take part.':'Sign in to take part in the live commons.';
+ if(de){de.innerHTML=esc(msg)+(FB_AUTH?` <button type="button" class="lnk" data-act="acct">${u?'Confirm email':'Sign in'}</button>`:'');return}
+ if(FB_AUTH)ACT.acct();else toast(msg,'err')}
+function acctLive(){if(N.mode==='live'&&N.storeImpl&&signedIn()){resubmitMine();scheduleMine()}}
+function acctStart(){if(!FB_AUTH){N.acctReady=true;render();return}
+ fbLoad().then(({U,auth})=>{let tried=false;U.onAuthStateChanged(auth,async u=>{const was=signedIn();N.fbUser=u||null;
+  // a link confirmed in another tab only shows up after a reload of the account
+  if(u&&!u.emailVerified&&!tried){tried=true;try{await U.reload(u);if(u.emailVerified)await u.getIdToken(true)}catch(e){}}
+  N.acctReady=true;if(!was&&signedIn())acctLive();render()})},()=>{N.acctReady=true;render()})}
+async function afterSignIn(next){const {auth}=await fbLoad();const u=auth.currentUser;N.fbUser=u||null;N.acctReady=true;render();
+ if(!u)return;
+ if(!u.emailVerified){verifyDlg(next);return}
+ acctLive();
+ if(N.mode==='live'&&!N.keys.some(k=>N.view.members[k.addr])){let d=null;try{d=await backupGet()}catch(e){}
+  if(d&&d.ct){const c=Number(d.count)||0;cloudLoadDlg(next,`Your account holds an encrypted backup of ${c?c+' key'+(c===1?'':'s'):'your keys'}. Enter its passphrase to use your identity on this device, or cancel to skip.`);return}}
+ toast('Signed in as '+(u.email||u.displayName||'your account'));
+ if(next)next();else dlg.close()}
+function signInDlg(next){
+ if(!FB_AUTH){openDlg(`<h2>Accounts are not switched on yet</h2><p>You can look around the live commons, but nobody can sign in, join or trade on this copy of Barterbloc yet. Everything works in the sandbox, in this browser.</p><p class="note">Running this site? Add your Firebase web API key to firebase-config.js. The README explains how.</p>`,async()=>{},null,'Close',true);return}
+ if(N.fbUser){if(!signedIn())verifyDlg(next);else if(next)next();else accountDlg();return}
+ openDlg(`<h2>Sign in to take part</h2><p class="note">Anyone can look around. To join, post, trade or send messages in the live commons you need an account, so every action is tied to a person.</p>
+ <button type="button" class="btn gbtn" id="gsign">${GICON}<span>Continue with Google</span></button>
+ <div class="or">or with email</div>
+ <div class="chk" role="radiogroup" aria-label="Email account">${radio('how','in','I have an account',true)}${radio('how','new','Create an account')}</div>
+ <label class="f">Email<input name="email" type="email" maxlength="200" autocomplete="email"></label>
+ <label class="f">Password<input name="pw" type="password" maxlength="200" autocomplete="current-password"></label>
+ <label class="f" id="pw2w" hidden>Repeat password<input name="pw2" type="password" maxlength="200" autocomplete="new-password"></label>
+ <p class="note" id="forgotw"><button type="button" class="lnk" id="forgot">Forgot your password?</button></p>
+ <p class="note">Your Barterbloc identity is still a key pair made in this browser. Your account decides who may use it on this site. Barterbloc never sees your Google password.</p>`,
+ async fd=>{const em=fv(fd,'email'),pw=String(fd.get('pw')||''),nw=fd.get('how')==='new';
+  if(!EMAIL_RE.test(em))throw new Error('Enter a valid email address');
+  if(nw){if(pw.length<8)throw new Error('Use at least 8 characters for your password');if(pw!==String(fd.get('pw2')||''))throw new Error('The passwords do not match')}else if(!pw)throw new Error('Enter your password');
+  const {U,auth}=await fbLoad();
+  try{if(nw){const c=await U.createUserWithEmailAndPassword(auth,em,pw);try{await U.sendEmailVerification(c.user)}catch(e){}}else await U.signInWithEmailAndPassword(auth,em,pw)}catch(e){throw new Error(authMsg(e))}
+  await afterSignIn(next);return false},
+ f=>{const nw=f.querySelector('[name=how]:checked').value==='new';f.querySelector('#pw2w').hidden=!nw;f.querySelector('#forgotw').hidden=nw;f.querySelector('[name=pw]').autocomplete=nw?'new-password':'current-password';$('#dok').textContent=nw?'Create account':'Sign in'},'Sign in');
+ fbLoad().catch(()=>{});
+ $('#gsign').onclick=async()=>{const de=$('#derr');de.textContent='';try{const {U,auth}=await fbLoad();await U.signInWithPopup(auth,new U.GoogleAuthProvider())}catch(e){de.textContent=authMsg(e);return}afterSignIn(next)};
+ $('#forgot').onclick=async()=>{const de=$('#derr'),em=String(dlg.querySelector('[name=email]').value||'').trim();de.textContent='';if(!EMAIL_RE.test(em)){de.textContent='Type your email address above first.';return}
+  try{const {U,auth}=await fbLoad();await U.sendPasswordResetEmail(auth,em);toast('If there is an account for that address, a reset link is on its way.')}catch(e){de.textContent=authMsg(e)}}}
+function verifyDlg(next){const u=N.fbUser;if(!u){signInDlg(next);return}
+ openDlg(`<h2>Confirm your email</h2><p>We sent a link to <b>${esc(u.email||'your email address')}</b>. Open it, then come back here and press <b>I have confirmed</b>.</p>
+ <p class="note">Nothing there? Check your spam folder, or <button type="button" class="lnk" id="vresend">send the link again</button>. Wrong address? <button type="button" class="lnk" data-act="signout">Sign out</button> and create the account again.</p>`,
+ async()=>{const {U,auth}=await fbLoad();const cu=auth.currentUser;if(!cu){signInDlg(next);return false}
+  try{await U.reload(cu);if(cu.emailVerified)await cu.getIdToken(true)}catch(e){throw new Error(authMsg(e))}
+  if(!cu.emailVerified)throw new Error('Not confirmed yet. Open the link in the email first, then try again.');
+  await afterSignIn(next);return false},null,'I have confirmed');
+ $('#vresend').onclick=async()=>{const de=$('#derr');de.textContent='';try{const {U,auth}=await fbLoad();await U.sendEmailVerification(auth.currentUser);toast('Sent again. Check your inbox.')}catch(e){de.textContent=authMsg(e)}}}
+function accountDlg(){const u=N.fbUser;if(!u){signInDlg();return}if(!signedIn()){verifyDlg();return}
+ const g=(u.providerData||[]).some(p=>p&&p.providerId==='google.com');
+ openDlg(`<h2>Your account</h2><p>Signed in as <b>${esc(u.email||u.displayName||'you')}</b>${g?' with Google':''}.</p>
+ <p class="note">Each identity you use in the live commons is linked to this account the first time you act with it. Nobody signed in to another account can post, trade or send messages as you here.</p>
+ <h3>Key backup</h3><p class="note">Keep an encrypted copy of your keys in your account, so you can restore your identity on a new device. It is locked with a passphrase only you know. Nobody else, including the site owner, can open it.</p>
+ <div class="acts"><button type="button" class="btn sea sm" data-act="cloudsave">Back up my keys</button><button type="button" class="btn ghost sm" data-act="cloudload">Restore keys</button></div>
+ <h3>Sign out</h3><p class="note">Your keys stay in this browser. While you are signed out, nothing can be posted, traded or sent from it.</p>
+ <div class="acts"><button type="button" class="btn ghost sm" data-act="signout">Sign out</button></div>`,async()=>{},null,'Close',true)}
+async function signOutNow(){try{const {U,auth}=await fbLoad();if(U)await U.signOut(auth)}catch(e){}N.fbUser=null;if(dlg.open)dlg.close();render();toast('Signed out')}
 function welcomeDlg(){openDlg(`<h2>Welcome to ${esc(BRANDS[brandId()].name)}</h2><p>A marketplace for goods, services and knowledge where nobody pays money. You trade time, swap one thing for another, and build a record of courtesy.</p>
  <ul><li><b>Sandbox</b> is a demo community from ten countries, kept in your browser. Play every side of a trade, a dispute and a jury vote.</li><li><b>Live commons</b> is the shared ledger for real members of this page.</li></ul><p class="note">Every action is signed by a key made in your browser and sealed into a chain that every member's browser checks.</p>`,
  async()=>{store.set('welcomed',true)},null,'Start exploring',true)}
@@ -1264,7 +1401,7 @@ async function shrink(file,max,q){let bm;try{bm=await createImageBitmap(file)}ca
  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',q));if(!blob)throw new Error('Could not prepare that photo');return{blob,url:c.toDataURL('image/jpeg',q)}}
 async function savePics(pics){const out=[];
  for(const p of pics){
-  if(N.mode==='live'&&N.fb){const h=hex(await crypto.subtle.digest('SHA-256',unb64(p.url.slice(p.url.indexOf(',')+1))));await N.storeImpl.putPic(h,p.url);PICS.set(h,p.url);out.push('f:'+h)}
+  if(N.mode==='live'&&N.fb){if(!signedIn())throw new Error(FB_AUTH?'Sign in to take part in the live commons':'Accounts are not switched on for this site yet');const h=hex(await crypto.subtle.digest('SHA-256',unb64(p.url.slice(p.url.indexOf(',')+1))));await N.storeImpl.putPic(h,p.url);PICS.set(h,p.url);out.push('f:'+h)}
   else if(N.mode==='live'){if(!N.assets)throw new Error('Photo upload needs contributor access to this page');const r=await N.assets.upload(p.blob);const id=r&&String(r.id||'');if(!/^[A-Za-z0-9_.\-]{1,160}$/.test(id))throw new Error('The photo upload failed');out.push('a:'+id)}
   else{const h=hex(await crypto.subtle.digest('SHA-256',await p.blob.arrayBuffer()));if(!store.set('img.'+h,p.url))throw new Error('Browser storage is full. Try fewer or smaller photos.');out.push('l:'+h)}}
  return out}
@@ -1382,13 +1519,117 @@ function causeCard(c){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorsed
  <p class="who">Steward <button class="lnk" data-act="person" data-a="${esc(c.steward)}">${esc(nameOf(c.steward))}</button>${c.granted?` · ${esc(fmt(c.granted))} h granted so far`:''}</p>
  ${c.grants.length?`<ul class="feed">${c.grants.slice(-3).reverse().map(g=>`<li><span class="hgt">${esc(fmt(g.h))} h</span><span>to <b>${esc(nameOf(g.to))}</b>: ${esc(g.note)}</span></li>`).join('')}</ul>`:''}
  <div class="acts">${m?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>${me===c.steward?`<button class="btn sea sm" data-act="grant" data-id="${esc(c.id)}" ${c.verified&&c.bal>0?'':`disabled title="${c.verified?'Nothing to grant yet':'Needs '+ENDORSE_N+' endorsements first'}"`}>Make a grant</button>`:`${!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(c.steward)}" data-ref="${esc(c.id)}">Message the steward</button>`}`:''}</div></article>`}
+// ================= funding tracker: follow every hour from donor to receiver =================
+// Causes keep their colour for good: it follows creation order, never rank. Past six causes, grey.
+const FC=['var(--fc1)','var(--fc2)','var(--fc3)','var(--fc4)','var(--fc5)','var(--fc6)'];
+const FKIND={give:'Donation',sale:'Charity sale',event:'Event for a cause',grant:'Grant'};
+const agoTxt=ts=>{const a=ago(ts);return a==='now'?'just now':a+' ago'};
+function fundModel(){const V=N.view,tip=N.best.at(-1);
+ const all=Object.values(V.causes).sort((a,b)=>a.created-b.created||(a.id<b.id?-1:1)),col={};all.forEach((c,i)=>col[c.id]=FC[i]||'var(--mut)');
+ const isC=a=>!!V.causes[a],sum=a=>a.reduce((s,f)=>s+f.h,0);
+ const fl=V.flows.filter(f=>isC(f.to)||isC(f.from)||f.kind==='give');
+ const inC=fl.filter(f=>isC(f.to)),out=fl.filter(f=>f.kind==='grant'&&isC(f.from)),direct=fl.filter(f=>f.kind==='give'&&!isC(f.to));
+ // the books of each cause must agree three ways: its own counters, its flows, and raised = granted + held
+ const audit=new Map(all.map(c=>{const i=sum(inC.filter(f=>f.to===c.id)),o=sum(out.filter(f=>f.from===c.id));return[c.id,Math.abs(i-c.raised)<1e-6&&Math.abs(o-c.granted)<1e-6&&Math.abs(c.raised-c.granted-c.bal)<1e-6]}));
+ return{V,H:tip?tip.height:0,tip,all,col,fl,inC,out,direct,audit,donors:new Set(inC.map(f=>f.from)),
+  raised:all.reduce((s,c)=>s+c.raised,0),granted:all.reduce((s,c)=>s+c.granted,0),held:all.reduce((s,c)=>s+c.bal,0),given:sum(direct),pending:fl.filter(f=>f.blk==null)}}
+const fWho=(F,a)=>{const c=F.V.causes[a];return c?`<span class="fc" style="--cc:${F.col[c.id]}"><i></i>${esc(c.title)}</span>`:`<button class="lnk" data-act="person" data-a="${esc(a)}">${esc(nameOf(a))}</button>`};
+function viewFunding(){const F=fundModel(),m=meM(),live=N.mode==='live',nC=F.all.length,nV=F.all.filter(c=>c.verified).length,okN=[...F.audit.values()].filter(Boolean).length;let h=connecting();
+ h+=`<section class="fhero card"><div><p class="fstat ${live&&N.db&&!N.dbErr?'on':''}"><i></i>${live?'Live commons, public: anyone can check it':'Sandbox: demo data kept in this browser'}</p>
+ <h2>Follow every hour from donor to receiver</h2><p>Like a fundraiser page, except every gift is signed by the giver and sealed into the shared ledger. Hours leave a cause only as a grant to a named member, with a reason, after ${ENDORSE_N} members endorse the cause. No account is needed to check any of it.</p>
+ <p class="note">${F.tip?`Latest block #${F.tip.height}, sealed ${esc(agoTxt(F.tip.ts))}`:'No blocks yet'}${F.pending.length?` · ${F.pending.length} waiting to be sealed`:''}</p></div>
+ <div class="acts">${m?'<button class="btn" data-act="give">Donate hours</button><button class="btn sea" data-act="newcause">Start a cause</button>':live?'<button class="btn" data-act="join">Join to give</button>':''}</div></section>`;
+ const nG=new Set(F.out.map(f=>f.to)).size;
+ const tiles=[[fmt(F.raised)+' h','raised for causes',`from ${F.donors.size} donor${F.donors.size===1?'':'s'}`,''],
+  [fmt(F.granted)+' h','granted to receivers',`${F.out.length} grant${F.out.length===1?'':'s'} to ${nG} member${nG===1?'':'s'}`,''],
+  [fmt(F.held)+' h','held by causes','waiting for a grant',''],
+  [fmt(F.given)+' h','given directly',`${F.direct.length} gift${F.direct.length===1?'':'s'}, member to member`,''],
+  [`${nV} of ${nC}`,'causes verified',`${ENDORSE_N} endorsements each`,''],
+  [`${okN} of ${nC}`,'causes balance',okN===nC?'raised = granted + held':'open a trace to see why',okN===nC?'ok':'bad']];
+ h+=`<div class="ftiles">${tiles.map(([n,l,s,k])=>`<div class="card ftile ${k}"><b>${k?`<i>${k==='ok'?'✓':'✗'}</i> `:''}${esc(n)}</b><span>${esc(l)}</span><small>${esc(s)}</small></div>`).join('')}</div>`;
+ const sealedIn=F.inC.filter(f=>f.blk!=null).length,waitIn=F.inC.length-sealedIn;
+ const steps=[['Signed by the giver',`${F.inC.length} gift${F.inC.length===1?'':'s'} to causes`,'The giver signs with a private key that never leaves their browser.'],
+  ['Sealed in a block',`${sealedIn} sealed${waitIn?` · ${waitIn} waiting`:''}`,'Every browser checks the signature and the balance before the gift joins the chain.'],
+  ['Held by the cause',`${fmt(F.held)} h held now`,'Only the cause\'s steward can move these hours, and only as a grant.'],
+  ['Cause verified',`${nV} of ${nC} causes`,`${ENDORSE_N} trusted members must endorse a cause before it can grant.`],
+  ['Granted to a receiver',`${fmt(F.granted)} h in ${F.out.length} grant${F.out.length===1?'':'s'}`,'Each grant names a member who is not the steward, with a reason anyone can read.']];
+ h+=`<section class="card"><h2>How an hour travels</h2><ol class="fsteps">${steps.map(([t,n,d],i)=>`<li><span class="fsn">${i+1}</span><b>${t}</b><em>${esc(n)}</em><small>${esc(d)}</small></li>`).join('')}</ol></section>`;
+ h+=`<section class="card fmap"><div class="fmaphead"><div><h2>Where the hours went</h2><p class="note">Donors on the left, causes in the middle, receivers on the right. The width of each band is hours.</p></div><button class="btn ghost sm" data-act="ftable">${UI.fTable?'Show the map':'Show as a table'}</button></div>${UI.fTable?fundTable(F):fundSankey(F)}</section>`;
+ const camps=F.all.slice().sort((a,b)=>(b.active-a.active)||(b.verified-a.verified)||(b.raised-a.raised));
+ h+=`<h2>Campaigns</h2>${camps.length?`<div class="grid fgrid">${camps.map(c=>fundCard(c,F)).join('')}</div>`:'<div class="empty">No causes yet. Anyone with a trade or a vouch can start one.</div>'}`;
+ h+=`<div class="cols fcols"><section class="card"><h2>Live record of gifts and grants</h2><p class="note">Newest first. Each line is one signed transaction, followed from signature to block.</p>${fundFeed(F)}</section>
+ <section class="card"><h2>Who received help</h2><p class="note">Grants from causes and direct gifts, by receiver.</p>${fundReceivers(F)}</section></div>`;
+ return h}
+function fundSankey(F){
+ if(!F.inC.length)return'<div class="empty">No gifts to causes yet. The map fills in as members donate.</div>';
+ const top=(mp,n,other)=>{const e=[...mp.entries()].sort((a,b)=>b[1]-a[1]);if(e.length<=n)return e;return e.slice(0,n-1).concat([[other,e.slice(n-1).reduce((s,x)=>s+x[1],0)]])};
+ const dm=new Map();F.inC.forEach(f=>dm.set(f.from,(dm.get(f.from)||0)+f.h));const Ld=top(dm,7,'~donors'),ls=new Set(Ld.map(x=>x[0])),dk=a=>ls.has(a)?a:'~donors';
+ const Cm=F.all.filter(c=>c.raised>1e-9).map(c=>[c.id,c.raised]).sort((a,b)=>b[1]-a[1]);
+ const rm=new Map();F.out.forEach(f=>rm.set(f.to,(rm.get(f.to)||0)+f.h));let Rr=top(rm,7,'~recv');const rs=new Set(Rr.map(x=>x[0])),rk=a=>rs.has(a)?a:'~recv';
+ if(F.held>1e-9)Rr=Rr.concat([['~held',F.held]]);
+ const lk=new Map(),addL=(s,t,hh,c)=>{const k=s+'>'+t,o=lk.get(k)||{s,t,h:0,c};o.h+=hh;lk.set(k,o)};
+ F.inC.forEach(f=>addL('L:'+dk(f.from),'C:'+f.to,f.h,f.to));F.out.forEach(f=>addL('C:'+f.from,'R:'+rk(f.to),f.h,f.from));
+ F.all.forEach(c=>{if(c.bal>1e-9)addL('C:'+c.id,'R:~held',c.bal,c.id)});
+ const W=760,nw=12,gap=12,minH=18,X={L:160,C:Math.round(W/2-nw/2),R:W-160-nw};
+ const cols={L:Ld,C:Cm,R:Rr},maxN=Math.max(Ld.length,Cm.length,Rr.length),tot=Math.max(...Object.values(cols).map(a=>a.reduce((s,x)=>s+x[1],0)));
+ const k=(Math.max(240,maxN*34)-gap*(maxN-1))/tot,node={};let Hh=0;
+ for(const c of ['L','C','R'])Hh=Math.max(Hh,cols[c].reduce((s,x)=>s+Math.max(minH,x[1]*k),0)+gap*(cols[c].length-1));
+ for(const c of ['L','C','R']){const arr=cols[c],used=arr.reduce((s,x)=>s+Math.max(minH,x[1]*k),0)+gap*(arr.length-1);let y=8+(Hh-used)/2;
+  for(const [id,v] of arr){const n={key:c+':'+id,col:c,id,v,x:X[c],y,h:Math.max(minH,v*k)};n.o=n.i=(n.h-v*k)/2;node[n.key]=n;y+=n.h+gap}}
+ const links=[...lk.values()].filter(l=>node[l.s]&&node[l.t]);
+ [...links].sort((a,b)=>node[a.t].y-node[b.t].y).forEach(l=>{const n=node[l.s];l.y0=n.y+n.o+l.h*k/2;n.o+=l.h*k});
+ [...links].sort((a,b)=>node[a.s].y-node[b.s].y).forEach(l=>{const n=node[l.t];l.y1=n.y+n.i+l.h*k/2;n.i+=l.h*k});
+ const label=n=>n.id==='~donors'?'Other donors':n.id==='~recv'?'Other receivers':n.id==='~held'?'Held, not yet granted':F.V.causes[n.id]?F.V.causes[n.id].title:nameOf(n.id);
+ const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s,f1=v=>v.toFixed(1);
+ const paths=links.map(l=>{const a=node[l.s],b=node[l.t],x0=a.x+nw,x1=b.x,mx=(x0+x1)/2,t=`${label(a)} → ${label(b)}: ${fmt(l.h)} h`;
+  return`<path d="M${x0},${f1(l.y0)}C${mx},${f1(l.y0)} ${mx},${f1(l.y1)} ${x1},${f1(l.y1)}" stroke="${F.col[l.c]||'var(--mut)'}" stroke-width="${f1(Math.max(1.5,l.h*k))}"><title>${esc(t)}</title></path>`}).join('');
+ const nodes=Object.values(node).map(n=>{const isCause=n.col==='C',fill=isCause?F.col[n.id]:n.id==='~held'?'var(--mut)':'var(--ink)',left=n.col==='L',lx=left?n.x-8:n.x+nw+8,two=n.h>=30,nm=esc(cut(label(n),isCause?28:22)),t=`${label(n)}: ${fmt(n.v)} h`;
+  return`<g class="fnode"><rect x="${n.x}" y="${f1(n.y)}" width="${nw}" height="${f1(n.h)}" rx="3" fill="${fill}"><title>${esc(t)}</title></rect><text x="${lx}" y="${f1(n.y+n.h/2+(two?-3:4))}" text-anchor="${left?'end':'start'}"><tspan class="fl1">${nm}${two?'':' · '+esc(fmt(n.v))+' h'}</tspan>${two?`<tspan class="fl2" x="${lx}" dy="15">${esc(fmt(n.v))} h</tspan>`:''}<title>${esc(t)}</title></text></g>`}).join('');
+ const sum=`${fmt(F.raised)} hours from ${F.donors.size} donors to ${Cm.length} causes: ${fmt(F.granted)} hours granted on, ${fmt(F.held)} hours still held.`;
+ return`<p class="fskhint">Swipe the map sideways to follow the hours, or show it as a table.</p><div class="fsk"><svg viewBox="0 0 ${W} ${Math.ceil(Hh+16)}" role="img" aria-label="${esc(sum)}"><g class="flinks">${paths}</g>${nodes}</svg></div>
+ <div class="legend">${F.all.filter(c=>c.raised>1e-9).map(c=>`<span><i style="background:${F.col[c.id]}"></i>${esc(c.title)}</span>`).join('')}${F.held>1e-9?'<span><i style="background:var(--mut)"></i>Held, not yet granted</span>':''}</div>`}
+function fundTable(F){const agg=new Map(),add=(a,b,hh,k)=>{const key=a+'>'+b,o=agg.get(key)||{a,b,h:0,k,n:0};o.h+=hh;o.n++;agg.set(key,o)};
+ F.inC.forEach(f=>add(f.from,f.to,f.h,1));F.out.forEach(f=>add(f.from,f.to,f.h,2));
+ F.all.forEach(c=>{if(c.bal>1e-9)agg.set(c.id+'>held',{a:c.id,b:'held',h:c.bal,k:3,n:0})});
+ const list=[...agg.values()].sort((x,y)=>(x.k-y.k)||(y.h-x.h));
+ if(!list.length)return'<div class="empty">No gifts to causes yet.</div>';
+ return`<div class="fscroll"><table class="ftab"><thead><tr><th>From</th><th>To</th><th class="r">Hours</th><th class="r">Transactions</th></tr></thead><tbody>${list.map(r=>`<tr><td>${fWho(F,r.a)}</td><td>${r.b==='held'?'Held by the cause, not yet granted':fWho(F,r.b)}</td><td class="r">${esc(fmt(r.h))}</td><td class="r">${r.n||'–'}</td></tr>`).join('')}</tbody></table></div>`}
+function fundCard(c,F){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorsed).length,donors=Object.keys(c.donors).length,goal=c.goal||1,gp=Math.min(100,c.granted/goal*100),hp=Math.min(100-gp,c.bal/goal*100),ok=F.audit.get(c.id);
+ const last=F.fl.filter(f=>f.to===c.id||f.from===c.id).at(-1);
+ return`<article class="card fcamp" style="--cc:${F.col[c.id]}"><div class="fchead"><span class="fdot"></span><div><h3>${esc(c.title)}</h3><p class="note">${c.where?esc(c.where)+' · ':''}steward <button class="lnk" data-act="person" data-a="${esc(c.steward)}">${esc(nameOf(c.steward))}</button>${c.active?'':' · closed'}</p></div></div>
+ <p class="fbig"><b>${esc(fmt(c.raised))} h</b> raised of a ${esc(fmt(goal))} h goal</p>
+ <div class="fbar" role="img" aria-label="${esc(`${fmt(c.granted)} hours granted and ${fmt(c.bal)} hours held, of a ${fmt(goal)} hour goal`)}"><s class="g" style="width:${gp.toFixed(1)}%"></s>${c.bal>1e-9?`<s class="h ${gp>0?'gap':''}" style="width:${hp.toFixed(1)}%"></s>`:''}</div>
+ <div class="fkey"><span><i class="g"></i>${esc(fmt(c.granted))} h granted</span><span><i class="h"></i>${esc(fmt(c.bal))} h held</span><span>${Math.round(Math.min(100,c.raised/goal*100))}% of goal</span></div>
+ <ul class="fchk"><li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${c.verified?`Verified by ${ne} endorsements`:`${ne} of ${ENDORSE_N} endorsements, cannot grant yet`}</li>
+ <li class="${ok?'ok':'bad'}"><i>${ok?'✓':'✗'}</i> ${ok?'Books balance: raised = granted + held':'Books do not balance'}</li>
+ <li><i>·</i> ${donors} donor${donors===1?'':'s'} · ${c.grants.length} grant${c.grants.length===1?'':'s'}${last?' · last movement '+esc(agoTxt(last.ts)):''}</li></ul>
+ <div class="acts"><button class="btn ghost sm" data-act="trace" data-id="${esc(c.id)}">Trace every hour</button>${m&&c.active?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>`:''}${m&&!c.verified&&c.steward!==me&&!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}</div></article>`}
+function fundFeed(F){const list=F.fl.slice(-30).reverse(),st=(UI.fs=UI.fs||{})[N.mode]||(UI.fs[N.mode]={seen:new Set(),init:false});
+ const rows=list.map(f=>{const fresh=st.init&&!st.seen.has(f.id),toC=F.V.causes[f.to],sealed=f.blk!=null,conf=sealed?F.H-f.blk+1:0,kind=f.kind==='give'&&!toC?'Gift to a member':FKIND[f.kind]||'Transfer',id=f.tx||f.id;
+  return`<li class="${fresh?'fresh':''}${sealed?'':' fpend'}"><div class="frow"><span class="hgt">${esc(fmt(f.h))} h</span><div><p><b>${esc(kind)}</b> · ${fWho(F,f.from)} → ${fWho(F,f.to)}</p>${f.note?`<p class="note">“${esc(f.note)}”</p>`:''}
+  <ol class="flife"><li class="ok">Signed</li><li class="${sealed?'ok':'now'}">${sealed?`Sealed in <button class="lnk" data-act="block" data-h="${f.blk}">block #${f.blk}</button>`:'Waiting for a block'}</li><li class="${sealed?'ok':''}">${sealed?`${conf} confirmation${conf===1?'':'s'}`:'Not final yet'}</li><li class="${sealed?'ok':''}">${toC?'Held by the cause':'Delivered to '+esc(nameOf(f.to))}</li></ol></div>
+  <span class="fwhen">${esc(ago(f.ts))}<br><code title="${esc(id)}">${esc(id.slice(0,8))}</code></span></div></li>`}).join('');
+ list.forEach(f=>st.seen.add(f.id));st.init=true;
+ return list.length?`<ul class="ffeed">${rows}</ul>`:'<div class="empty">No gifts or grants yet.</div>'}
+function fundReceivers(F){const R=new Map();F.out.concat(F.direct).forEach(f=>{const r=R.get(f.to)||{a:f.to,h:0,from:new Set(),note:''};r.h+=f.h;r.from.add(f.from);if(f.note)r.note=f.note;R.set(f.to,r)});
+ const list=[...R.values()].sort((a,b)=>b.h-a.h);if(!list.length)return'<div class="empty">No grants yet. A steward can grant once the cause is verified.</div>';
+ return`<div class="fscroll"><table class="ftab"><thead><tr><th>Receiver</th><th class="r">Hours</th><th>From</th><th>Latest reason</th></tr></thead><tbody>${list.map(r=>`<tr><td>${fWho(F,r.a)}</td><td class="r">${esc(fmt(r.h))}</td><td>${[...r.from].map(a=>fWho(F,a)).join(' ')}</td><td>${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>`}
+function traceDlg(id){const F=fundModel(),c=F.V.causes[id];if(!c)return;let run=0;
+ const rows=F.fl.filter(f=>f.to===id||f.from===id).map(f=>{const inn=f.to===id;run+=inn?f.h:-f.h;return{f,inn,run}});
+ const grants=rows.filter(r=>!r.inn),fair=grants.every(r=>r.f.to!==c.steward&&F.V.members[r.f.to]),en=Object.keys(c.endorsed).map(a=>nameOf(a));
+ const when=ts=>new Date(ts).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+ openDlg(`<h2>Trace: ${esc(c.title)}</h2><p class="note">Every hour in and out of this cause, in ledger order. Each line is a transaction signed by its sender and checked by every browser on the network.</p>
+ ${rows.length?`<div class="fscroll"><table class="ftab"><thead><tr><th>When</th><th>Movement</th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th><th>Proof</th></tr></thead><tbody>${rows.map(({f,inn,run})=>`<tr><td>${esc(when(f.ts))}</td><td>${inn?`${esc(FKIND[f.kind]||'Gift')} from ${esc(nameOf(f.from))}`:`Grant to ${esc(nameOf(f.to))}: ${esc(f.note)}`}</td><td class="r">${inn?esc(fmt(f.h)):''}</td><td class="r">${inn?'':esc(fmt(f.h))}</td><td class="r">${esc(fmt(run))}</td><td>${f.blk!=null?`block #${f.blk}`:'waiting'} · <code title="${esc(f.tx||f.id)}">${esc((f.tx||f.id).slice(0,8))}</code></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nothing has moved yet.</div>'}
+ <ul class="fchk"><li class="${Math.abs(run-c.bal)<1e-6?'ok':'bad'}"><i>${Math.abs(run-c.bal)<1e-6?'✓':'✗'}</i> The statement ends at ${esc(fmt(run))} h; the ledger shows ${esc(fmt(c.bal))} h held</li>
+ <li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${en.length?'Endorsed by '+esc(en.join(', ')):'No endorsements yet'}${c.verified?'':` (${ENDORSE_N} needed before grants)`}</li>
+ <li class="${fair?'ok':'bad'}"><i>${fair?'✓':'✗'}</i> ${grants.length?`${grants.length===1?'The grant':`All ${grants.length} grants`} went to ${grants.length===1?'a member':'members'} other than the steward`:'No grants yet'}</li></ul>`,async()=>{},null,'Close',true)}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
  const givers=Object.values(V.members).filter(x=>x.donated>0).sort((a,b)=>b.donated-a.donated).slice(0,6),gmax=givers.length?givers[0].donated:1;
  h+=`<section class="givehero card"><div><h2>Give time, goods and know-how</h2><p>Donate hours you have earned, give things away, or sell for a cause so the hours reach people who need them. Every gift and grant is on the ledger, so anyone can follow where the hours went.</p>
  <div class="kv"><div><b>${esc(fmt(S.donated))}</b>hours donated</div><div><b>${esc(fmt(S.granted))}</b>hours granted</div><div><b>${C.length}</b>cause${C.length===1?'':'s'}</div><div><b>${gifts.length}</b>gifts and charity offers</div></div></div>
- <div class="acts">${m?`<button class="btn" data-act="give">Donate hours</button><button class="btn sea" data-act="newcause">Start a cause</button><button class="btn ghost" data-act="newlist" data-gift="1">Give something away</button>`:'<button class="btn" data-act="join">Join to give</button>'}</div></section>
+ <div class="acts">${m?`<button class="btn" data-act="give">Donate hours</button><button class="btn sea" data-act="newcause">Start a cause</button><button class="btn ghost" data-act="newlist" data-gift="1">Give something away</button>`:'<button class="btn" data-act="join">Join to give</button>'}<a class="btn ghost" href="#funding">Open the funding tracker</a></div></section>
  <h2>Causes</h2>${C.length?`<div class="grid">${C.map(causeCard).join('')}</div>`:'<div class="empty">No causes yet. Anyone with a trade or a vouch can start one.</div>'}
  <div class="cols" style="margin-top:28px"><section><h2>Free gifts and charity offers</h2>${gifts.length?`<div class="grid">${gifts.map(ticket).join('')}</div>`:'<div class="empty">Nothing on offer right now.</div>'}</section>
  <section class="card"><h2>Most generous</h2>${givers.length?givers.map(x=>`<div class="hb"><span>${esc(x.name)}</span><i><s style="width:${(x.donated/gmax*100).toFixed(1)}%"></s></i><b>${esc(fmt(x.donated))} h</b></div>`).join(''):'<p class="note">No donations yet.</p>'}
@@ -1421,7 +1662,7 @@ let msgBump=null;
 function ingestMsgs(list){(async()=>{let added=false;for(const m of list||[]){if(m&&typeof m.id==='string'&&!N.msgs.has(m.id)&&await checkMsg(m)){N.msgs.set(m.id,m);added=true}}
  if(added){await decryptAll();clearTimeout(msgBump);msgBump=setTimeout(()=>{if(!(dlg.open&&route()!=='inbox'))render();else updateBadges();notify()},80)}})()}
 function watchMsgs(){if(N.msgUn){try{N.msgUn()}catch(e){}N.msgUn=null}if(!N.storeImpl||!N.me||!N.storeImpl.watchMsgs)return;N.msgUn=N.storeImpl.watchMsgs(N.me.addr,ingestMsgs)}
-async function sendMsg(to,text,ref){if(!meM())throw new Error('Join the commons first');const t=String(text||'').trim();if(!t)return;if(t.length>1000)throw new Error('Keep messages under 1000 characters');
+async function sendMsg(to,text,ref){if(!meM())throw new Error('Join the commons first');if(N.mode==='live'&&N.fb){if(!signedIn())throw new Error(!FB_AUTH?'Accounts are not switched on for this site yet':N.fbUser?'Confirm your email address to send messages':'Sign in to send messages');await claimAddr(N.me.addr)}const t=String(text||'').trim();if(!t)return;if(t.length>1000)throw new Error('Keep messages under 1000 characters');
  const m=await sealMsg(N.me,to,t,ref);N.msgs.set(m.id,m);N.plain.set(m.id,t);render();
  try{await N.storeImpl.putMsg(m)}catch(e){toast('Message not delivered: '+e.message,'err')}}
 function threads(){const me=N.me&&N.me.addr;if(!me)return[];const T=new Map();
@@ -1619,18 +1860,19 @@ function flagRevDlg(id){openDlg(`<h2>Report this review</h2><p class="note">When
 const isApp=()=>'app' in document.documentElement.dataset;
 function applyLayout(){const r=document.documentElement,small=matchMedia('(max-width: 720px)').matches,l=UI.layout;
  if(l==='site'||(l==='auto'&&!small))delete r.dataset.app;else r.dataset.app=small?'phone':'wide'}
-const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
+const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
 function appHead(v){return`<div class="apphead"><h2 class="vt">${TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
 function setN(v,n){const e=document.querySelector('#appbar [data-v='+v+'] .n');if(e){e.textContent=n>99?'99+':String(n);e.hidden=!n}}
-const SICON={leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+const SICON={funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  wallet:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h16v12H3zM3 7l12-3v3M15 13h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
  ledger:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.5h4v5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  guide:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'};
 function moreDlg(){const v=route(),ids=idList();
- const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
+ const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
  openDlg(`<h2>More</h2><div class="sheetgrid">${sec.map(([k,l,i])=>`<button type="button" class="sheetbtn" data-act="go" data-go="${k}" ${v===k?'aria-current="page"':''}>${i}<span>${l}</span></button>`).join('')}</div>
  <h3>Acting as</h3><div class="sheetlist">${ids.map(k=>{const mm=N.view.members[k.addr];return`<button type="button" class="sheetrow" data-act="setme" data-a="${esc(k.addr)}" aria-pressed="${isMe(k.addr)}"><b>${esc(mm?mm.name:(k.label||'Unnamed')+' (not joined)')}</b><small>${mm?esc(sfmt(mm.bal))+' h · reputation '+rep(k.addr).score+' · '+esc(rep(k.addr).tier):'Not joined yet'}${N.demo.includes(k)?' · demo':''}</small></button>`}).join('')}<button type="button" class="sheetrow" data-act="sheetnew"><b>+ New identity</b><small>Make another key in this browser</small></button></div>
  <h3>Ledger</h3><div class="pills">${[['live','Live commons'],['sandbox','Sandbox']].map(([k,l])=>`<button type="button" data-act="sheetmode" data-m="${k}" aria-pressed="${N.mode===k}">${l}</button>`).join('')}</div>
+ ${N.fb&&N.mode==='live'?`<h3>Account</h3><div class="acts"><button type="button" class="btn ghost sm" data-act="acct">${signedIn()?'Your account':N.fbUser?'Confirm your email':'Sign in'}</button></div>`:''}
  <h3>Look and layout</h3><div class="acts"><button type="button" class="btn ghost sm" data-act="appearance">Brand, colours and layout</button></div>`,async()=>{},null,'Close',true)}
 function postDlg(){if(!meM()){joinDlg();return}
  const it=[['newlist','New listing','Offer or ask for goods, a service or know-how'],['newauction','Start an auction','Take bids in hours or swaps'],['newsale','Host a yard sale','A pop-up sale with a start and an end'],['newlist','Give something away','Post a free gift','1'],['give','Donate hours','To a member or a cause'],['newcause','Start a cause','Collect hours for people who need help'],['newgroup','Start a group trade','Several people trading in a circle'],['newevent','Host an event','A repair café, skill-share or swap meet']];
@@ -2012,6 +2254,7 @@ const ACT={
  finalize:d=>act('FINALIZE',{trade:d.id}).then(t=>t&&toast('Trade finalized')),
  importkey:()=>importKeyDlg(),pasteledger:()=>pasteLedgerDlg(),close:()=>dlg.close(),
  appearance:()=>appearanceDlg(),cloudsave:()=>cloudSaveDlg(),cloudload:()=>cloudLoadDlg(),
+ acct:()=>N.fbUser?(signedIn()?accountDlg():verifyDlg()):signInDlg(),signin:()=>signInDlg(),signout:()=>signOutNow(),
  brand:d=>{UI.brand=d.b||null;store.set('brand',UI.brand);applyAppearance();dlg.refresh&&dlg.refresh();render()},
  cmode:d=>{UI.cmode=d.v;store.set('cmode',d.v);applyAppearance();dlg.refresh&&dlg.refresh()},
  contrast:d=>{UI.contrast=d.v;store.set('contrast',d.v);applyAppearance();dlg.refresh&&dlg.refresh()},
@@ -2024,7 +2267,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb6.blocks','sb6.pool','sb6.msgs','demo6','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb7.blocks','sb7.pool','sb7.msgs','demo7','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -2036,7 +2279,7 @@ const ACT={
  detail:async d=>{await picsReady(d.id);detailDlg(d.id)},bid:d=>bidDlg(d.id),award:d=>awardDlg(d.id,d.b),photos:d=>photosDlg(d.id),
  galpick:(d,el)=>{const im=$('#galmain'),s=el.querySelector('img');if(im&&s)im.src=s.src},
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
- give:d=>giveDlg(d.to),newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
+ give:d=>giveDlg(d.to),trace:d=>traceDlg(d.id),ftable:()=>{UI.fTable=!UI.fTable;render()},newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
  msg:d=>{if(!meM()){joinDlg();return}if(isMe(d.a))return;UI.thread=d.a;UI.msgRef=d.ref||null;if(dlg.open)dlg.close();if(location.hash==='#inbox')render();else location.hash='#inbox';setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},80)},
  thread:d=>{UI.thread=d.a;UI.msgRef=null;render();setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},30)},newmsg:()=>newMsgDlg(),clearref:()=>{UI.msgRef=null;render()},
  bell:()=>bellDlg(),
@@ -2082,7 +2325,7 @@ $('#idsel').addEventListener('change',e=>{const v=e.target.value;if(v==='__new')
 $('#appBtn').addEventListener('click',()=>appearanceDlg());
 dlg.addEventListener('close',()=>{dlg.refresh=null});
 window.addEventListener('hashchange',()=>{render();window.scrollTo({top:Math.min(window.scrollY,document.querySelector('nav.tabs').offsetTop)})});
-setInterval(()=>{const v=route(),a=document.activeElement;if(!dlg.open&&['auctions','sales'].includes(v)&&!(a&&a.matches&&a.matches('input,textarea,select')))render()},10000);
+setInterval(()=>{const v=route(),a=document.activeElement;if(!dlg.open&&['auctions','sales','funding'].includes(v)&&!(a&&a.matches&&a.matches('input,textarea,select')))render()},10000);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>NET.api&&NET.api.refreshColors());
 setInterval(()=>{if(route()==='trades'&&!dlg.open&&meM()&&Object.values(N.view.trades).some(T=>T.status==='accepted'&&T.confirms[N.me.addr]&&!T.confirms[otherOf(T,N.me.addr)])){recomputeView();render();scheduleMine()}},5000);
 
@@ -2094,6 +2337,7 @@ setInterval(()=>{if(route()==='trades'&&!dlg.open&&meM()&&Object.values(N.view.t
  if(!N.cu){if(FB_URL){N.fb=true;N.db=true}else{N.db=null;if(N.mode==='live')N.mode='sandbox'}}
  if(!store.get('welcomed',false))welcomeDlg();
  await startMode(N.mode);
+ if(N.fb)acctStart();
  if(N.cu){
   try{Promise.resolve(N.cu('assets')).then(a=>{N.assets=a||null;render()},()=>{})}catch(e){}
   try{Promise.resolve(N.cu('desktop')).then(setupDesktop,()=>{})}catch(e){}

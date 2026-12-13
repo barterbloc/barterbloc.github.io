@@ -6,7 +6,7 @@
       "blocks": {
         ".read": true,
         "$h": {
-          ".write": "!data.exists() && newData.exists() && $h.matches(/^[0-9a-f]{64}$/)",
+          ".write": "auth != null && auth.token.email_verified === true && !data.exists() && newData.exists() && $h.matches(/^[0-9a-f]{64}$/)",
           ".validate": "newData.hasChildren(['j']) && newData.child('j').isString() && newData.child('j').val().length < 2000000 && newData.child('j').val().contains('\"hash\":\"' + $h + '\"')",
           "j": { ".validate": true },
           "$other": { ".validate": false }
@@ -15,19 +15,27 @@
       "pool": {
         ".read": true,
         "$id": {
-          ".write": "$id.matches(/^[0-9a-f]{64}$/) && ((!data.exists() && newData.exists()) || (data.exists() && !newData.exists() && data.child('t').val() < now - 300000))",
-          ".validate": "newData.hasChildren(['j', 't']) && newData.child('j').isString() && newData.child('j').val().length < 100000 && newData.child('j').val().contains('\"id\":\"' + $id + '\"') && newData.child('t').val() === now",
+          ".write": "auth != null && auth.token.email_verified === true && $id.matches(/^[0-9a-f]{64}$/) && ((!data.exists() && newData.exists()) || (data.exists() && !newData.exists() && data.child('t').val() < now - 300000))",
+          ".validate": "newData.hasChildren(['j', 't', 'f']) && newData.child('f').isString() && newData.child('f').val().matches(/^bb[0-9a-f]{38}$/) && root.child('bb1/owners/' + newData.child('f').val()).val() === auth.uid && newData.child('j').isString() && newData.child('j').val().length < 100000 && newData.child('j').val().contains('\"id\":\"' + $id + '\"') && newData.child('j').val().contains('\"from\":\"' + newData.child('f').val() + '\"') && newData.child('t').val() === now",
           "j": { ".validate": true },
           "t": { ".validate": true },
+          "f": { ".validate": true },
           "$other": { ".validate": false }
+        }
+      },
+      "owners": {
+        "$addr": {
+          ".read": "auth != null && (!data.exists() || data.val() === auth.uid)",
+          ".write": "auth != null && auth.token.email_verified === true && !data.exists() && $addr.matches(/^bb[0-9a-f]{38}$/)",
+          ".validate": "newData.isString() && newData.val() === auth.uid"
         }
       },
       "msgs": {
         ".read": "query.orderByChild === 'to' || query.orderByChild === 'from'",
         ".indexOn": ["to", "from"],
         "$id": {
-          ".write": "!data.exists() && newData.exists() && $id.matches(/^[0-9a-f]{64}$/)",
-          ".validate": "newData.hasChildren(['j', 'to', 'from']) && newData.child('j').isString() && newData.child('j').val().length < 12000 && newData.child('to').isString() && newData.child('to').val().matches(/^bb[0-9a-f]{38}$/) && newData.child('from').isString() && newData.child('from').val().matches(/^bb[0-9a-f]{38}$/) && newData.child('j').val().contains('\"id\":\"' + $id + '\"') && newData.child('j').val().contains('\"to\":\"' + newData.child('to').val() + '\"') && newData.child('j').val().contains('\"from\":\"' + newData.child('from').val() + '\"')",
+          ".write": "auth != null && auth.token.email_verified === true && !data.exists() && newData.exists() && $id.matches(/^[0-9a-f]{64}$/)",
+          ".validate": "newData.hasChildren(['j', 'to', 'from']) && newData.child('j').isString() && newData.child('j').val().length < 12000 && newData.child('to').isString() && newData.child('to').val().matches(/^bb[0-9a-f]{38}$/) && newData.child('from').isString() && newData.child('from').val().matches(/^bb[0-9a-f]{38}$/) && root.child('bb1/owners/' + newData.child('from').val()).val() === auth.uid && newData.child('j').val().contains('\"id\":\"' + $id + '\"') && newData.child('j').val().contains('\"to\":\"' + newData.child('to').val() + '\"') && newData.child('j').val().contains('\"from\":\"' + newData.child('from').val() + '\"')",
           "j": { ".validate": true },
           "to": { ".validate": true },
           "from": { ".validate": true },
@@ -37,8 +45,25 @@
       "pics": {
         "$h": {
           ".read": true,
-          ".write": "!data.exists() && newData.exists() && $h.matches(/^[0-9a-f]{64}$/)",
+          ".write": "auth != null && auth.token.email_verified === true && !data.exists() && newData.exists() && $h.matches(/^[0-9a-f]{64}$/)",
           ".validate": "newData.isString() && newData.val().beginsWith('data:image/jpeg;base64,') && newData.val().length < 600000"
+        }
+      },
+      "users": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          "keys": {
+            ".validate": "newData.hasChildren(['v', 'salt', 'iv', 'ct', 'count', 'at'])",
+            "v": { ".validate": "newData.isNumber()" },
+            "salt": { ".validate": "newData.isString() && newData.val().length < 100" },
+            "iv": { ".validate": "newData.isString() && newData.val().length < 100" },
+            "ct": { ".validate": "newData.isString() && newData.val().length < 500000" },
+            "count": { ".validate": "newData.isNumber()" },
+            "at": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          },
+          "$other": { ".validate": false }
         }
       },
       "config": {

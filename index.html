@@ -9,7 +9,7 @@
 <script type="application/json" id="claude-artifacts-manifest">{"permissions":["notifications"]}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link id="fontcss" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="app.css?v=7">
+<link rel="stylesheet" href="app.css?v=9">
 <script>try{var r=document.documentElement,g=function(k){var v=localStorage.getItem('bb.'+k);return v?JSON.parse(v):null},b=g('brand'),m=g('cmode'),c=g('contrast');if(b)r.dataset.brand=b;if(m&&m!=='system')r.dataset.mode=m;if(c==='high')r.dataset.contrast='high';var l=g('layout')||'auto',sm=matchMedia('(max-width: 720px)').matches;if(l==='app'||(l==='auto'&&sm))r.dataset.app=sm?'phone':'wide'}catch(e){}</script>
 </head>
 <body>
@@ -24,6 +24,7 @@
         </div>
         <select class="idsel" id="idsel" aria-label="Acting as"></select>
         <span class="bal" id="bal">0 h</span>
+        <button class="acctb" id="acctBtn" data-act="acct" hidden>Sign in</button>
         <button class="icon-btn" id="appBtn" aria-label="Appearance: brand and colour mode" title="Appearance"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2a8 8 0 1 0 0 16c1.1 0 1.6-.7 1.6-1.5 0-.9-.7-1.2-.7-2s.6-1.5 1.5-1.5H15a3 3 0 0 0 3-3C18 5.5 14.4 2 10 2z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="9" r="1.3" fill="currentColor"/><circle cx="9" cy="5.8" r="1.3" fill="currentColor"/><circle cx="13" cy="6.3" r="1.3" fill="currentColor"/></svg></button>
         <button class="icon-btn bell" id="bellBtn" data-act="bell" aria-label="Notifications" title="Notifications"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span class="n" id="bellN" hidden>0</span></button>
         <claude-people></claude-people>
@@ -48,6 +49,7 @@
   <a href="#auctions" data-v="auctions">Auctions</a>
   <a href="#sales" data-v="sales">Yard sales</a>
   <a href="#give" data-v="give">Give</a>
+  <a href="#funding" data-v="funding">Funding</a>
   <a href="#inbox" data-v="inbox">Messages</a>
   <a href="#trades" data-v="trades">My trades</a>
   <a href="#network" data-v="network">Network</a>
@@ -67,7 +69,8 @@
 </nav>
 <dialog id="dlg"></dialog>
 <div id="toasts" aria-live="polite"></div>
-<script src="net3d.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="firebase-config.js?v=9"></script>
+<script src="net3d.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
