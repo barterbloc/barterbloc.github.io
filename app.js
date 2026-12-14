@@ -272,7 +272,7 @@ function applyTx(S,tx,conf,now){
   if(!trusted(me))fail('Complete a trade or get a vouch before starting a cause');
   if(!str(d.title,3,70))fail('Name must be 3–70 characters');if(!opt(d.desc,500)||!opt(d.where,60))fail('A field is too long');
   if(!Number.isInteger(d.goal)||d.goal<1||d.goal>1000)fail('Goal must be 1–1000 hours');
-  S.causes[tx.id]={id:tx.id,steward:a,title:d.title.trim(),desc:clean(d.desc,500),where:clean(d.where,60),country:me.country,goal:d.goal,bal:0,raised:0,granted:0,donors:{},endorsed:{},verified:false,grants:[],created:now,active:true,pending:!conf};break}
+  S.causes[tx.id]={id:tx.id,steward:a,title:d.title.trim(),desc:clean(d.desc,500),where:clean(d.where,60),country:me.country,goal:d.goal,bal:0,raised:0,granted:0,donors:{},endorsed:{},verified:false,grants:[],updates:[],created:now,active:true,pending:!conf};break}
  case 'ENDORSE':{const C=S.causes[d.cause];if(!C)fail('Cause not found');if(C.steward===a)fail('Stewards cannot endorse their own cause');
   if(!trusted(me))fail('Members with a trade or a vouch can endorse');if(C.endorsed[a])fail('You already endorsed this cause');
   C.endorsed[a]=now;if(Object.keys(C.endorsed).length>=ENDORSE_N)C.verified=true;break}
@@ -291,6 +291,10 @@ function applyTx(S,tx,conf,now){
   if(!str(d.note,3,200))fail('Say what the grant is for (3–200 characters)');
   C.bal-=d.hours;C.granted+=d.hours;M.bal+=d.hours;M.gifts+=d.hours;S.stats.granted+=d.hours;C.grants.push({to:d.to,h:d.hours,note:d.note.trim(),ts:now});
   S.flows.push({id:tx.id,from:C.id,to:d.to,h:d.hours,kind:'grant',note:d.note.trim(),ts:now});break}
+ case 'IMPACT':{const C=S.causes[d.cause];if(!C||C.steward!==a)fail('Only the steward can post updates for this cause');
+  if(!str(d.text,10,400))fail('Describe the impact in 10–400 characters');
+  if(d.people!=null&&!(Number.isInteger(d.people)&&d.people>=0&&d.people<=100000))fail('People reached must be a whole number up to 100,000');
+  (C.updates=C.updates||[]).push({id:tx.id,text:d.text.trim(),people:d.people==null?null:d.people,ts:now});break}
  case 'SALE':{
   if(!str(d.title,3,70))fail('Name must be 3–70 characters');if(!opt(d.desc,300)||!opt(d.where,60))fail('A field is too long');
   if(typeof d.start!=='number'||typeof d.end!=='number'||d.end<=d.start||d.end-d.start>14*864e5||d.end<=now||d.start>now+60*864e5)fail('A yard sale runs up to 14 days and must end in the future');
@@ -377,7 +381,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo7',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo8',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -452,14 +456,14 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb7.'+k,null)||[];
+ const load=k=>store.get('sb8.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb7.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb7.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb7.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb8.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb8.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb8.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb7.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb8.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
@@ -563,7 +567,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb7.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb8.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -603,7 +607,7 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo7',K);
+ N.demo=K;store.set('demo8',K);
  const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
  for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],agreed:GUIDE});
@@ -704,7 +708,7 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo7',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo8',N.demo);
  const [lu,wa,ha,om]=K2;
  for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
@@ -757,6 +761,11 @@ async function seedSandbox(){
  await grant(am,c1,lu,1,'Built two raised beds from salvaged wood.');
  await grant(am,c1,so,0.5,'Baked bread for the planting day.');
  await grant(so,c2,jo,1,'Welded the oven door.');
+ await add(am,'IMPACT',{cause:c1.id,text:'Two raised beds are planted with okra, peppers and chillies. The pupils water them every morning before class.',people:35});
+ await add(so,'IMPACT',{cause:c2.id,text:'The oven door is fixed, and the first community bake fed the whole courtyard on Saturday.',people:60});
+ await add(wa,'IMPACT',{cause:c3.id,text:'Packed 24 first-aid kits and ran the first training for four classes at Mathare Primary.',people:110});
+ await mine(txs.splice(0));
+ await add(wa,'IMPACT',{cause:c3.id,text:'The classroom posters are up in all six schools, and the Arabic and French leaflets went home with every pupil.',people:240});
  await mine(txs.splice(0));
  const say=async(a,b,text,ref,mins)=>{try{await N.storeImpl.putMsg(await sealMsg(a,b.addr,text,ref,Date.now()-mins*60e3))}catch(e){}};
  await say(pr,so,'Hi Sofia, the review of your bakery site is in your inbox. Could you confirm the trade when you have a moment?',tE.id,50);
@@ -806,7 +815,8 @@ const nameOf=a=>{const m=N.view.members[a];return m?m.name:/^bb[0-9a-f]{38}$/.te
 const isMe=a=>!!N.me&&N.me.addr===a;
 const meM=()=>N.me&&N.view.members[N.me.addr];
 const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','inbox','trades','network','wallet','people','leaders','ledger','guide'];
-function route(){const v=(location.hash||'#market').slice(1);return VIEWNAMES.includes(v)?v:'market'}
+function route(){const v=(location.hash||'#market').slice(1).split('/')[0];return VIEWNAMES.includes(v)?v:'market'}
+const subRoute=()=>{const p=(location.hash||'').slice(1).split('/');return p.length>=3&&p[2]?{k:p[1],id:p[2]}:null};
 function render(){
  const f=document.activeElement,fid=f&&f.id,sel=f&&f.selectionStart;
  renderTop();renderChain();
@@ -817,6 +827,8 @@ function render(){
  if(v==='network')mountNet();
  if(v==='inbox'){const el=$('#msgs');if(el)el.scrollTop=el.scrollHeight}
  updateBadges();
+ if(v==='funding')openFromHash();
+ if(dlg.open&&dlg.live)dlg.live();
  if(fid&&fid!=='idsel'){const el=document.getElementById(fid);if(el&&el!==document.activeElement){el.focus();try{el.setSelectionRange(sel,sel)}catch(e){}}}
 }
 function renderTop(){
@@ -993,7 +1005,7 @@ function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.c
  case'STATEMENT':return'added a statement on '+tr(d.trade);case'SETTLE':return'offered a settlement on '+tr(d.trade)+': '+(OUTCOMES[d.outcome]||'').toLowerCase();case'AGREE':return'agreed to settle '+tr(d.trade);
  case'VOTE':return'voted '+(OUTCOMES[d.outcome]||'').toLowerCase()+' on '+tr(d.trade);case'KUDOS':return'reviewed '+tr(d.trade)+(d.stars?' · '+d.stars+' of 5 stars':'');case'REPLY':return'replied to a review';case'FLAGREVIEW':return'reported a review';case'NOTE':return'noted: '+d.text;
  case'PHOTOS':return'added photos to '+L(d.listing);case'CAUSE':return'started the cause “'+d.title+'”';case'ENDORSE':return'endorsed '+Cn(d.cause);
- case'GIVE':return'donated '+fmt(d.hours)+' h to '+(V.causes[d.to]?Cn(d.to):nameOf(d.to));case'GRANT':return'granted '+fmt(d.hours)+' h from '+Cn(d.cause)+' to '+nameOf(d.to);
+ case'GIVE':return'donated '+fmt(d.hours)+' h to '+(V.causes[d.to]?Cn(d.to):nameOf(d.to));case'GRANT':return'granted '+fmt(d.hours)+' h from '+Cn(d.cause)+' to '+nameOf(d.to);case'IMPACT':return'posted an impact update for '+Cn(d.cause)+(d.people?' · '+d.people+' people reached':'');
  case'SALE':return'is hosting the yard sale “'+d.title+'”';case'BID':return'bid '+fmt(d.hours)+' h'+(d.swap?' plus a swap':'')+' on '+L(d.listing);case'AWARD':return'accepted a bid on '+L(d.listing);
  case'GROUP':return'started the group trade “'+d.title+'” for '+new Set((d.legs||[]).flatMap(l=>[l.giver,l.receiver])).size+' members';
  case'GJOIN':case'GLEAVE':case'GDONE':case'GISSUE':case'GVOID':case'GCLOSE':{const g=V.groups[d.group],gt=g?'“'+g.title+'”':'a group trade';return{GJOIN:'joined ',GLEAVE:'called off ',GDONE:'confirmed their part of ',GISSUE:'reported a problem with a part of ',GVOID:'withdrew a part of ',GCLOSE:'closed and settled '}[t.type]+gt}
@@ -1002,6 +1014,7 @@ function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.c
  default:return t.type}}
 function involves(t,addr){if(t.from===addr)return true;const d=t.data||{},V=N.view;
  if(['VOUCH','GIVE','GRANT'].includes(t.type)&&d.to===addr)return true;
+ if(t.type==='IMPACT'){const C=V.causes[d.cause];if(C&&C.donors[addr])return true}
  const C=V.causes[d.cause||d.to];if(C&&C.steward===addr&&['ENDORSE','GIVE','GRANT'].includes(t.type))return true;
  if(t.type==='BID'||t.type==='AWARD'){const L=V.listings[d.listing];if(L&&L.owner===addr)return true;if(t.type==='AWARD'&&L&&L.auction){const b=L.auction.bids.find(x=>x.id===d.bid);if(b&&b.by===addr)return true}}
  if(t.type==='LIST'&&d.sale&&V.sales[d.sale]&&V.sales[d.sale].host===addr)return true;
@@ -1176,7 +1189,7 @@ function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
 // ================= dialogs =================
 const dlg=$('#dlg');
 function openDlg(html,onSubmit,onInput,okLabel,noCancel){
- dlg.innerHTML=`<form method="dialog" novalidate>${html}<p class="err" id="derr"></p><div class="dlg-acts">${noCancel?'':'<button type="button" class="btn ghost" data-act="close">Cancel</button>'}<button class="btn" id="dok">${esc(okLabel||'Save')}</button></div></form>`;
+ dlg.live=null;dlg.innerHTML=`<form method="dialog" novalidate>${html}<p class="err" id="derr"></p><div class="dlg-acts">${noCancel?'':'<button type="button" class="btn ghost" data-act="close">Cancel</button>'}<button class="btn" id="dok">${esc(okLabel||'Save')}</button></div></form>`;
  const f=dlg.querySelector('form');
  f.onsubmit=async e=>{e.preventDefault();const ok=$('#dok');ok.disabled=true;$('#derr').textContent='';try{const r=await onSubmit(new FormData(f),f);if(r!==false)dlg.close()}catch(err){$('#derr').textContent=err.message}finally{ok.disabled=false}};
  if(onInput){f.oninput=()=>onInput(f);onInput(f)}
@@ -1518,7 +1531,7 @@ function causeCard(c){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorsed
  <div class="th"><span><b>${esc(fmt(c.raised))} h</b> raised of ${c.goal} h</span><span>${donors} donor${donors===1?'':'s'} · ${esc(fmt(c.bal))} h to grant</span></div>
  <p class="who">Steward <button class="lnk" data-act="person" data-a="${esc(c.steward)}">${esc(nameOf(c.steward))}</button>${c.granted?` · ${esc(fmt(c.granted))} h granted so far`:''}</p>
  ${c.grants.length?`<ul class="feed">${c.grants.slice(-3).reverse().map(g=>`<li><span class="hgt">${esc(fmt(g.h))} h</span><span>to <b>${esc(nameOf(g.to))}</b>: ${esc(g.note)}</span></li>`).join('')}</ul>`:''}
- <div class="acts">${m?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>${me===c.steward?`<button class="btn sea sm" data-act="grant" data-id="${esc(c.id)}" ${c.verified&&c.bal>0?'':`disabled title="${c.verified?'Nothing to grant yet':'Needs '+ENDORSE_N+' endorsements first'}"`}>Make a grant</button>`:`${!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(c.steward)}" data-ref="${esc(c.id)}">Message the steward</button>`}`:''}</div></article>`}
+ <div class="acts">${m?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>${me===c.steward?`<button class="btn sea sm" data-act="grant" data-id="${esc(c.id)}" ${c.verified&&c.bal>0?'':`disabled title="${c.verified?'Nothing to grant yet':'Needs '+ENDORSE_N+' endorsements first'}"`}>Make a grant</button>`:`${!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(c.steward)}" data-ref="${esc(c.id)}">Message the steward</button>`}`:''}${m&&me===c.steward?`<button class="btn ghost sm" data-act="impact" data-id="${esc(c.id)}">Post an update</button>`:''}<a class="btn ghost sm" href="#funding/c/${esc(c.id)}">Impact report</a></div></article>`}
 // ================= funding tracker: follow every hour from donor to receiver =================
 // Causes keep their colour for good: it follows creation order, never rank. Past six causes, grey.
 const FC=['var(--fc1)','var(--fc2)','var(--fc3)','var(--fc4)','var(--fc5)','var(--fc6)'];
@@ -1534,7 +1547,8 @@ function fundModel(){const V=N.view,tip=N.best.at(-1);
  return{V,H:tip?tip.height:0,tip,all,col,fl,inC,out,direct,audit,donors:new Set(inC.map(f=>f.from)),
   raised:all.reduce((s,c)=>s+c.raised,0),granted:all.reduce((s,c)=>s+c.granted,0),held:all.reduce((s,c)=>s+c.bal,0),given:sum(direct),pending:fl.filter(f=>f.blk==null)}}
 const fWho=(F,a)=>{const c=F.V.causes[a];return c?`<span class="fc" style="--cc:${F.col[c.id]}"><i></i>${esc(c.title)}</span>`:`<button class="lnk" data-act="person" data-a="${esc(a)}">${esc(nameOf(a))}</button>`};
-function viewFunding(){const F=fundModel(),m=meM(),live=N.mode==='live',nC=F.all.length,nV=F.all.filter(c=>c.verified).length,okN=[...F.audit.values()].filter(Boolean).length;let h=connecting();
+function viewFunding(){const s=subRoute();if(s&&s.k==='c')return N.view.causes[s.id]?viewImpact(s.id):connecting()+`<div class="empty">${N.loading||(N.mode==='live'&&N.db===undefined)?'Looking for this cause on the ledger…':'This cause is not on this ledger.'} <a class="lnk" href="#funding">Back to the funding tracker</a></div>`;
+ const F=fundModel(),m=meM(),live=N.mode==='live',nC=F.all.length,nV=F.all.filter(c=>c.verified).length,okN=[...F.audit.values()].filter(Boolean).length;let h=connecting();
  h+=`<section class="fhero card"><div><p class="fstat ${live&&N.db&&!N.dbErr?'on':''}"><i></i>${live?'Live commons, public: anyone can check it':'Sandbox: demo data kept in this browser'}</p>
  <h2>Follow every hour from donor to receiver</h2><p>Like a fundraiser page, except every gift is signed by the giver and sealed into the shared ledger. Hours leave a cause only as a grant to a named member, with a reason, after ${ENDORSE_N} members endorse the cause. No account is needed to check any of it.</p>
  <p class="note">${F.tip?`Latest block #${F.tip.height}, sealed ${esc(agoTxt(F.tip.ts))}`:'No blocks yet'}${F.pending.length?` · ${F.pending.length} waiting to be sealed`:''}</p></div>
@@ -1557,6 +1571,7 @@ function viewFunding(){const F=fundModel(),m=meM(),live=N.mode==='live',nC=F.all
  h+=`<section class="card fmap"><div class="fmaphead"><div><h2>Where the hours went</h2><p class="note">Donors on the left, causes in the middle, receivers on the right. The width of each band is hours.</p></div><button class="btn ghost sm" data-act="ftable">${UI.fTable?'Show the map':'Show as a table'}</button></div>${UI.fTable?fundTable(F):fundSankey(F)}</section>`;
  const camps=F.all.slice().sort((a,b)=>(b.active-a.active)||(b.verified-a.verified)||(b.raised-a.raised));
  h+=`<h2>Campaigns</h2>${camps.length?`<div class="grid fgrid">${camps.map(c=>fundCard(c,F)).join('')}</div>`:'<div class="empty">No causes yet. Anyone with a trade or a vouch can start one.</div>'}`;
+ h+=myGiving(F);
  h+=`<div class="cols fcols"><section class="card"><h2>Live record of gifts and grants</h2><p class="note">Newest first. Each line is one signed transaction, followed from signature to block.</p>${fundFeed(F)}</section>
  <section class="card"><h2>Who received help</h2><p class="note">Grants from causes and direct gifts, by receiver.</p>${fundReceivers(F)}</section></div>`;
  return h}
@@ -1595,7 +1610,7 @@ function fundTable(F){const agg=new Map(),add=(a,b,hh,k)=>{const key=a+'>'+b,o=a
  if(!list.length)return'<div class="empty">No gifts to causes yet.</div>';
  return`<div class="fscroll"><table class="ftab"><thead><tr><th>From</th><th>To</th><th class="r">Hours</th><th class="r">Transactions</th></tr></thead><tbody>${list.map(r=>`<tr><td>${fWho(F,r.a)}</td><td>${r.b==='held'?'Held by the cause, not yet granted':fWho(F,r.b)}</td><td class="r">${esc(fmt(r.h))}</td><td class="r">${r.n||'–'}</td></tr>`).join('')}</tbody></table></div>`}
 function fundCard(c,F){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorsed).length,donors=Object.keys(c.donors).length,goal=c.goal||1,gp=Math.min(100,c.granted/goal*100),hp=Math.min(100-gp,c.bal/goal*100),ok=F.audit.get(c.id);
- const last=F.fl.filter(f=>f.to===c.id||f.from===c.id).at(-1);
+ const last=F.fl.filter(f=>f.to===c.id||f.from===c.id).at(-1),up=(c.updates||[]).at(-1);
  return`<article class="card fcamp" style="--cc:${F.col[c.id]}"><div class="fchead"><span class="fdot"></span><div><h3>${esc(c.title)}</h3><p class="note">${c.where?esc(c.where)+' · ':''}steward <button class="lnk" data-act="person" data-a="${esc(c.steward)}">${esc(nameOf(c.steward))}</button>${c.active?'':' · closed'}</p></div></div>
  <p class="fbig"><b>${esc(fmt(c.raised))} h</b> raised of a ${esc(fmt(goal))} h goal</p>
  <div class="fbar" role="img" aria-label="${esc(`${fmt(c.granted)} hours granted and ${fmt(c.bal)} hours held, of a ${fmt(goal)} hour goal`)}"><s class="g" style="width:${gp.toFixed(1)}%"></s>${c.bal>1e-9?`<s class="h ${gp>0?'gap':''}" style="width:${hp.toFixed(1)}%"></s>`:''}</div>
@@ -1603,12 +1618,13 @@ function fundCard(c,F){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorse
  <ul class="fchk"><li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${c.verified?`Verified by ${ne} endorsements`:`${ne} of ${ENDORSE_N} endorsements, cannot grant yet`}</li>
  <li class="${ok?'ok':'bad'}"><i>${ok?'✓':'✗'}</i> ${ok?'Books balance: raised = granted + held':'Books do not balance'}</li>
  <li><i>·</i> ${donors} donor${donors===1?'':'s'} · ${c.grants.length} grant${c.grants.length===1?'':'s'}${last?' · last movement '+esc(agoTxt(last.ts)):''}</li></ul>
- <div class="acts"><button class="btn ghost sm" data-act="trace" data-id="${esc(c.id)}">Trace every hour</button>${m&&c.active?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>`:''}${m&&!c.verified&&c.steward!==me&&!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}</div></article>`}
+ ${up?`<p class="fupd"><b>Latest update</b> · ${esc(agoTxt(up.ts))}<br>${esc(up.text.length>150?up.text.slice(0,149)+'…':up.text)}</p>`:''}
+ <div class="acts"><a class="btn ghost sm" href="#funding/c/${esc(c.id)}">Impact report</a><button class="btn ghost sm" data-act="trace" data-id="${esc(c.id)}">Trace every hour</button>${m&&c.active?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>`:''}${m&&!c.verified&&c.steward!==me&&!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}${m&&c.steward===me?`<button class="btn ghost sm" data-act="impact" data-id="${esc(c.id)}">Post an update</button>`:''}</div></article>`}
 function fundFeed(F){const list=F.fl.slice(-30).reverse(),st=(UI.fs=UI.fs||{})[N.mode]||(UI.fs[N.mode]={seen:new Set(),init:false});
  const rows=list.map(f=>{const fresh=st.init&&!st.seen.has(f.id),toC=F.V.causes[f.to],sealed=f.blk!=null,conf=sealed?F.H-f.blk+1:0,kind=f.kind==='give'&&!toC?'Gift to a member':FKIND[f.kind]||'Transfer',id=f.tx||f.id;
   return`<li class="${fresh?'fresh':''}${sealed?'':' fpend'}"><div class="frow"><span class="hgt">${esc(fmt(f.h))} h</span><div><p><b>${esc(kind)}</b> · ${fWho(F,f.from)} → ${fWho(F,f.to)}</p>${f.note?`<p class="note">“${esc(f.note)}”</p>`:''}
   <ol class="flife"><li class="ok">Signed</li><li class="${sealed?'ok':'now'}">${sealed?`Sealed in <button class="lnk" data-act="block" data-h="${f.blk}">block #${f.blk}</button>`:'Waiting for a block'}</li><li class="${sealed?'ok':''}">${sealed?`${conf} confirmation${conf===1?'':'s'}`:'Not final yet'}</li><li class="${sealed?'ok':''}">${toC?'Held by the cause':'Delivered to '+esc(nameOf(f.to))}</li></ol></div>
-  <span class="fwhen">${esc(ago(f.ts))}<br><code title="${esc(id)}">${esc(id.slice(0,8))}</code></span></div></li>`}).join('');
+  <span class="fwhen">${esc(ago(f.ts))}<br><code title="${esc(id)}">${esc(id.slice(0,8))}</code><br><button class="lnk" data-act="receipt" data-id="${esc(f.id)}">${f.kind==='grant'?'Record':'Receipt'}</button></span></div></li>`}).join('');
  list.forEach(f=>st.seen.add(f.id));st.init=true;
  return list.length?`<ul class="ffeed">${rows}</ul>`:'<div class="empty">No gifts or grants yet.</div>'}
 function fundReceivers(F){const R=new Map();F.out.concat(F.direct).forEach(f=>{const r=R.get(f.to)||{a:f.to,h:0,from:new Set(),note:''};r.h+=f.h;r.from.add(f.from);if(f.note)r.note=f.note;R.set(f.to,r)});
@@ -1619,10 +1635,165 @@ function traceDlg(id){const F=fundModel(),c=F.V.causes[id];if(!c)return;let run=
  const grants=rows.filter(r=>!r.inn),fair=grants.every(r=>r.f.to!==c.steward&&F.V.members[r.f.to]),en=Object.keys(c.endorsed).map(a=>nameOf(a));
  const when=ts=>new Date(ts).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
  openDlg(`<h2>Trace: ${esc(c.title)}</h2><p class="note">Every hour in and out of this cause, in ledger order. Each line is a transaction signed by its sender and checked by every browser on the network.</p>
- ${rows.length?`<div class="fscroll"><table class="ftab"><thead><tr><th>When</th><th>Movement</th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th><th>Proof</th></tr></thead><tbody>${rows.map(({f,inn,run})=>`<tr><td>${esc(when(f.ts))}</td><td>${inn?`${esc(FKIND[f.kind]||'Gift')} from ${esc(nameOf(f.from))}`:`Grant to ${esc(nameOf(f.to))}: ${esc(f.note)}`}</td><td class="r">${inn?esc(fmt(f.h)):''}</td><td class="r">${inn?'':esc(fmt(f.h))}</td><td class="r">${esc(fmt(run))}</td><td>${f.blk!=null?`block #${f.blk}`:'waiting'} · <code title="${esc(f.tx||f.id)}">${esc((f.tx||f.id).slice(0,8))}</code></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nothing has moved yet.</div>'}
+ ${rows.length?`<div class="fscroll"><table class="ftab"><thead><tr><th>When</th><th>Movement</th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th><th>Proof</th></tr></thead><tbody>${rows.map(({f,inn,run})=>`<tr><td>${esc(when(f.ts))}</td><td>${inn?`${esc(FKIND[f.kind]||'Gift')} from ${esc(nameOf(f.from))}`:`Grant to ${esc(nameOf(f.to))}: ${esc(f.note)}`}</td><td class="r">${inn?esc(fmt(f.h)):''}</td><td class="r">${inn?'':esc(fmt(f.h))}</td><td class="r">${esc(fmt(run))}</td><td>${f.blk!=null?`block #${f.blk}`:'waiting'} · <button class="lnk" data-act="receipt" data-id="${esc(f.id)}">${esc(rcptNo(f))}</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Nothing has moved yet.</div>'}
  <ul class="fchk"><li class="${Math.abs(run-c.bal)<1e-6?'ok':'bad'}"><i>${Math.abs(run-c.bal)<1e-6?'✓':'✗'}</i> The statement ends at ${esc(fmt(run))} h; the ledger shows ${esc(fmt(c.bal))} h held</li>
  <li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${en.length?'Endorsed by '+esc(en.join(', ')):'No endorsements yet'}${c.verified?'':` (${ENDORSE_N} needed before grants)`}</li>
  <li class="${fair?'ok':'bad'}"><i>${fair?'✓':'✗'}</i> ${grants.length?`${grants.length===1?'The grant':`All ${grants.length} grants`} went to ${grants.length===1?'a member':'members'} other than the steward`:'No grants yet'}</li></ul>`,async()=>{},null,'Close',true)}
+// ================= receipts and impact reports =================
+// Hours are interchangeable, so the ledger follows them first in, first out: each grant draws on the oldest hours a cause still holds.
+function fifo(F,id){const q=[],alloc={},waits=[];
+ for(const f of F.fl){
+  if(f.to===id){q.push({f,rem:f.h});alloc[f.id]=[]}
+  else if(f.from===id&&f.kind==='grant'){let need=f.h;
+   while(need>1e-9&&q.length){const lot=q[0],take=Math.min(lot.rem,need);lot.rem-=take;need-=take;alloc[lot.f.id].push({g:f,h:take});waits.push([take,Math.max(0,f.ts-lot.f.ts)]);if(lot.rem<1e-9)q.shift()}}}
+ const held={};q.forEach(l=>held[l.f.id]=l.rem);
+ const wh=waits.reduce((s,w)=>s+w[0],0);
+ return{alloc,held,avgWait:wh?waits.reduce((s,w)=>s+w[0]*w[1],0)/wh:null}}
+const findFlow=id=>N.view.flows.find(f=>f.id===id)||N.view.flows.find(f=>f.tx===id);
+const rcptNo=f=>{const s=String(f.id||'').replace(/[^0-9a-f]/g,'').toUpperCase();return'BB-'+s.slice(0,4)+'-'+s.slice(4,8)+'-'+s.slice(8,12)};
+const shareUrl=h=>location.href.split('#')[0]+'#'+h;
+const fileSlug=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'barterbloc';
+const flowKind=(F,f)=>f.kind==='give'&&!F.V.causes[f.to]?'Gift to a member':FKIND[f.kind]||'Transfer';
+const fineTxt=many=>`Time credits are not money and have no cash value. ${many?'These are records of gifts':'This is a record of a gift'} on the ${BRANDS[brandId()].name} ledger, not ${many?'tax receipts':'a tax receipt'}.`;
+const dLong=ts=>new Date(ts).toLocaleString([],{dateStyle:'long',timeStyle:'short'});
+// Proof for one transaction, checked again here rather than trusted: its signature, and the block that holds it.
+const proofs=new Map();
+function proofKey(id){const h=N.state.txIndex[id],b=h!=null?N.best.find(x=>x.height===h):null;return{b,key:id+'@'+(b?b.hash:'pool')}}
+async function txProof(id){const{b,key}=proofKey(id);if(proofs.has(key))return proofs.get(key);
+ const tx=b?b.txs.find(t=>t.id===id):N.pool.get(id);if(!tx)return null;let sig=false,hashOk=false;
+ try{const body={type:tx.type,from:tx.from,pub:{x:tx.pub.x,y:tx.pub.y},data:tx.data,ts:tx.ts,nonce:tx.nonce},msg=canon(body);sig=(await addrOf(body.pub))===tx.from&&(await sha(msg+tx.sig))===tx.id&&await verifySig(body.pub,msg,tx.sig)}catch(e){sig=false}
+ if(b){try{hashOk=(await hdr(b,await rootOf(b.txs)))===b.hash}catch(e){hashOk=false}}
+ const r={tx,b,sig,hashOk};if(b)proofs.set(key,r);return r}
+function proofHtml(f,p){if(!p)return'<ul class="fchk"><li class="bad"><i>✗</i> The signed transaction is not in this browser’s copy of the ledger.</li></ul>';
+ const H=(N.best.at(-1)||{height:0}).height,signer=p.tx.from,settle=f.kind==='sale'||f.kind==='event';
+ return`<ul class="fchk"><li class="${p.sig?'ok':'bad'}"><i>${p.sig?'✓':'✗'}</i> ${p.sig?`Signature valid: signed with the key of ${esc(nameOf(signer))}${settle?(f.kind==='sale'?', which settled the sale':', at check-in'):''}`:'The signature does not check out'}</li>
+ ${p.b?`<li class="${p.hashOk?'ok':'bad'}"><i>${p.hashOk?'✓':'✗'}</i> ${p.hashOk?`Block #${p.b.height} recomputed in this browser: its hash matches and covers this transaction`:`Block #${p.b.height} does not match its hash`}</li>
+ <li class="ok"><i>✓</i> On the longest valid chain, <span id="rconf">${H-p.b.height+1} block${H-p.b.height+1===1?'':'s'} deep</span></li>`:'<li class="wait"><i>◌</i> Not in a block yet. This receipt updates by itself when one seals it.</li>'}</ul>
+ <dl class="rgrid rsm"><dt>Transaction</dt><dd><code class="rid">${esc(p.tx.id)}</code></dd><dt>Signed by</dt><dd><code class="rid">${esc(signer)}</code></dd>${p.b?`<dt>Block hash</dt><dd><code class="rid">${esc(p.b.hash)}</code></dd><dt>Sealed</dt><dd>${esc(dLong(p.b.ts))}</dd>`:''}</dl>`}
+function receiptDlg(id,keep){const f=findFlow(id);if(!f){toast('That receipt is not on this ledger yet','err');return}
+ const F=fundModel(),V=F.V,C=V.causes[f.to],G=f.kind==='grant',src=G?V.causes[f.from]:null,B=BRANDS[brandId()],live=N.mode==='live';
+ const H=F.H,sealed=f.blk!=null,conf=sealed?H-f.blk+1:0,title=G?'Grant record':C?'Donation receipt':'Gift receipt',txid=f.tx||f.id;
+ const who=a=>{const c=V.causes[a];if(c)return`<b>${esc(c.title)}</b><br><small>A cause stewarded by ${esc(nameOf(c.steward))}${c.verified?' · verified':` · ${Object.keys(c.endorsed).length} of ${ENDORSE_N} endorsements`}</small>`;return`<b>${esc(nameOf(a))}</b><br><small><code>${esc(short(a))}</code></small>`};
+ const what=f.kind==='sale'?`Hours from a charity sale of “${esc(f.note)}”`:f.kind==='event'?`A place at “${esc(f.note)}”`:f.note?`“${esc(f.note)}”`:'';
+ let went='';
+ if(C){const P=fifo(F,C.id),al=P.alloc[f.id]||[],left=P.held[f.id]||0;
+  went=`<h3>Where these hours went</h3><p class="note">Hours are interchangeable, so the ledger follows them first in, first out: each grant draws on the oldest hours the cause holds.</p>
+  <ul class="rwent">${al.map(x=>`<li><b>${esc(fmt(x.h))} h</b> to ${esc(nameOf(x.g.to))}: “${esc(x.g.note)}” · ${x.g.blk!=null?'block #'+x.g.blk:'waiting for a block'}</li>`).join('')}${left>1e-9?`<li><b>${esc(fmt(left))} h</b> still held by the cause${C.verified?' for its next grants':`, which can grant once it has ${ENDORSE_N} endorsements`}</li>`:''}</ul>`}
+ else if(G&&src){const P=fifo(F,src.id),from=[];Object.entries(P.alloc).forEach(([lot,arr])=>arr.forEach(x=>{if(x.g.id===f.id){const l=F.fl.find(y=>y.id===lot);if(l)from.push({a:l.from,h:x.h})}}));
+  went=`<h3>Where these hours came from</h3><p class="note">Followed first in, first out through the cause’s gifts.</p><ul class="rwent">${from.map(x=>`<li><b>${esc(fmt(x.h))} h</b> given by ${esc(nameOf(x.a))}</li>`).join('')||'<li>Not traceable to a single gift.</li>'}</ul>`}
+ const imp=C||src;
+ const st=keep&&dlg.open?dlg.scrollTop:0;
+ openDlg(`<div class="rcpt"><div class="rhead" tabindex="-1"><div class="rbrand">${logo(B.rx)}<b>${esc(B.name)}</b></div><div class="rno"><small>${title}</small><b>${esc(rcptNo(f))}</b></div></div>
+ <p class="ramt"><b>${esc(fmt(f.h))}</b>hour${f.h===1?'':'s'} of time credit</p>
+ <p class="rstat ${sealed?'ok':'wait'}"><i>${sealed?'✓':'◌'}</i> ${sealed?`Sealed in block #${f.blk}`:'Signed, waiting for a block'}</p>
+ <dl class="rgrid"><dt>Date</dt><dd>${esc(dLong(f.ts))}</dd><dt>${G?'Granted by':'From'}</dt><dd>${who(f.from)}</dd><dt>${G?'Granted to':'To'}</dt><dd>${who(f.to)}</dd><dt>Type</dt><dd>${esc(flowKind(F,f))}</dd>${what?`<dt>${G?'For':'Note'}</dt><dd>${what}</dd>`:''}</dl>
+ <h3>Proof from the ledger</h3><div id="rproof" data-id="${esc(f.id)}"><p class="note">Checking the signature in this browser…</p></div>
+ ${went}
+ <p class="note rfine">${esc(fineTxt())} ${live?'Anyone can check it with the link below, without an account.':'This is sandbox demo data, kept in this browser only.'}</p>
+ <div class="acts noprint"><button type="button" class="btn ghost sm" data-act="print">Print or save as PDF</button><button type="button" class="btn ghost sm" data-act="copylink" data-u="${esc(shareUrl('funding/r/'+f.id))}">Copy link</button>${imp?`<button type="button" class="btn ghost sm" data-act="go" data-go="funding/c/${esc(imp.id)}">Impact report</button>`:''}</div></div>`,async()=>{},null,'Close',true);
+ if(!keep){const hd=dlg.querySelector('.rhead');if(hd)hd.focus({preventScroll:true})}dlg.scrollTop=keep?st:0;
+ txProof(txid).then(p=>{const e=$('#rproof');if(e&&e.dataset.id===f.id)e.innerHTML=proofHtml(f,p)});
+ const blk0=f.blk;
+ dlg.live=()=>{const g=findFlow(id);if(!g){dlg.live=null;return}if(g.blk!==blk0){receiptDlg(id,true);return}
+  const e=$('#rconf');if(e&&g.blk!=null){const n=(N.best.at(-1)||{height:0}).height-g.blk+1;e.textContent=n+' block'+(n===1?'':'s')+' deep'}}}
+function openFromHash(){const s=subRoute();if(!s||s.k!=='r'||dlg.open)return;
+ if(findFlow(s.id))receiptDlg(s.id);else if(UI.rMiss!==s.id&&!N.loading&&N.best.length){UI.rMiss=s.id;toast('That receipt is not on this ledger','err')}}
+function myGiving(F){const m=meM();if(!m)return'';const a=m.addr,yr=new Date().getFullYear(),isC=x=>!!F.V.causes[x],sum=l=>l.reduce((s,f)=>s+f.h,0);
+ const mine=F.fl.filter(f=>f.from===a||f.to===a),gave=mine.filter(f=>f.from===a),got=sum(mine.filter(f=>f.to===a));
+ if(!mine.length)return`<section class="card fmine"><h2>Your receipts</h2><p class="note">Every gift you make gets a receipt with its proof from the ledger. Donate to a cause and it appears here.</p></section>`;
+ const nc=new Set(gave.filter(f=>isC(f.to)).map(f=>f.to)).size,list=mine.slice(-8).reverse();
+ return`<section class="card fmine"><div class="fmaphead"><div><h2>Your receipts</h2><p class="note">As ${esc(m.name)}. Each receipt carries its proof from the ledger.</p></div><div class="acts"><button class="btn ghost sm" data-act="stmt">Giving statement</button><button class="btn ghost sm" data-act="csvme">Download CSV</button></div></div>
+ <div class="kv sm fmkv"><div><b>${esc(fmt(sum(gave.filter(f=>new Date(f.ts).getFullYear()===yr))))} h</b>given in ${yr}</div><div><b>${esc(fmt(sum(gave)))} h</b>given in all</div><div><b>${nc}</b>cause${nc===1?'':'s'} supported</div>${got?`<div><b>${esc(fmt(got))} h</b>received</div>`:''}</div>
+ <ul class="fmlist">${list.map(f=>{const out=f.from===a;return`<li><span class="fmh">${esc(fmt(f.h))} h</span><span><b>${out?'Given to':'Received from'} ${esc(nameOrCause(out?f.to:f.from))}</b><small>${esc(flowKind(F,f))} · ${esc(new Date(f.ts).toLocaleDateString())} · ${f.blk!=null?'block #'+f.blk:'waiting for a block'}</small></span><button class="btn ghost sm" data-act="receipt" data-id="${esc(f.id)}">${out?'Receipt':'Record'}</button></li>`}).join('')}</ul>
+ ${mine.length>8?`<p class="note">The latest 8 of ${mine.length}. The giving statement lists every gift.</p>`:''}</section>`}
+function stmtDlg(){const m=meM();if(!m)return;const F=fundModel(),a=m.addr,gave=F.fl.filter(f=>f.from===a),B=BRANDS[brandId()],by=new Map();
+ gave.forEach(f=>{const y=new Date(f.ts).getFullYear();if(!by.has(y))by.set(y,[]);by.get(y).push(f)});
+ const years=[...by.keys()].sort((x,y)=>y-x);
+ openDlg(`<div class="rcpt"><div class="rhead" tabindex="-1"><div class="rbrand">${logo(B.rx)}<b>${esc(B.name)}</b></div><div class="rno"><small>Giving statement</small><b>${esc(m.name)}</b></div></div>
+ <p class="note">Every gift made from this identity (<code>${esc(short(a))}</code>), as the ledger records it. Issued ${esc(dLong(Date.now()))}.</p>
+ ${years.length?years.map(y=>{const L=by.get(y);return`<h3>${y}: ${esc(fmt(L.reduce((s,f)=>s+f.h,0)))} h in ${L.length} gift${L.length===1?'':'s'}</h3><div class="fscroll"><table class="ftab"><thead><tr><th>Date</th><th>Receipt</th><th>To</th><th class="r">Hours</th><th>Block</th></tr></thead><tbody>${L.map(f=>`<tr><td>${esc(new Date(f.ts).toLocaleDateString())}</td><td><button class="lnk" data-act="receipt" data-id="${esc(f.id)}">${esc(rcptNo(f))}</button></td><td>${esc(nameOrCause(f.to))}</td><td class="r">${esc(fmt(f.h))}</td><td>${f.blk!=null?'#'+f.blk:'waiting'}</td></tr>`).join('')}</tbody></table></div>`}).join(''):'<div class="empty">No gifts yet.</div>'}
+ <p class="note rfine">${esc(fineTxt(true))}</p><div class="acts noprint"><button type="button" class="btn ghost sm" data-act="print">Print or save as PDF</button><button type="button" class="btn ghost sm" data-act="csvme">Download CSV</button></div></div>`,async()=>{},null,'Close',true);
+ {const hd=dlg.querySelector('.rhead');if(hd)hd.focus({preventScroll:true});dlg.scrollTop=0}}
+function csvDl(name,rows){const cell=v=>{let s=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return/[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500)}
+const r2=v=>Math.round(v*100)/100,csvTime=ts=>{const d=new Date(ts),p=n=>String(n).padStart(2,'0');return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`};
+function csvMine(){const m=meM();if(!m)return;const F=fundModel(),a=m.addr;
+ csvDl(fileSlug(m.name)+'-receipts.csv',[['Date','Receipt','Direction','Type','From','To','Hours','Note','Block','Transaction'],...F.fl.filter(f=>f.from===a||f.to===a).map(f=>[csvTime(f.ts),rcptNo(f),f.from===a?'Given':'Received',flowKind(F,f),nameOrCause(f.from),nameOrCause(f.to),f.h,f.note||'',f.blk!=null?f.blk:'waiting',f.tx||f.id])])}
+function csvCause(id){const F=fundModel(),c=F.V.causes[id];if(!c)return;let run=0;
+ csvDl(fileSlug(c.title)+'-statement.csv',[['Date','Receipt','Movement','From','To','Hours in','Hours out','Balance','Note','Block','Transaction'],...F.fl.filter(f=>f.to===id||(f.from===id&&f.kind==='grant')).map(f=>{const inn=f.to===id;run+=inn?f.h:-f.h;
+  return[csvTime(f.ts),rcptNo(f),inn?FKIND[f.kind]||'Gift':'Grant',nameOrCause(f.from),nameOrCause(f.to),inn?f.h:'',inn?'':f.h,r2(run),f.note||'',f.blk!=null?f.blk:'waiting',f.tx||f.id]})])}
+function impactUpDlg(id){const C=N.view.causes[id];if(!C||!isMe(C.steward))return;
+ openDlg(`<h2>Post an impact update</h2><p class="note">Tell donors what their hours made possible. Updates are signed by you and kept on the ledger for good. Donors see them in their bell. The ledger checks hours; your words and numbers are shown as reported by you.</p>
+ <label class="f">What happened<textarea name="text" maxlength="400" placeholder="Packed 40 first-aid kits and trained two classes at Mathare Primary."></textarea></label>
+ <label class="f">New people reached by this work (optional)<input name="people" type="number" min="0" max="100000" step="1" inputmode="numeric"></label>`,async fd=>{const p=fv(fd,'people'),d={cause:id,text:fv(fd,'text')};if(p!=='')d.people=Math.round(Number(p));const tx=await act('IMPACT',d);if(!tx)return false;toast('Update posted. Donors will see it.')},null,'Post update')}
+const niceStep=v=>{const p=10**Math.floor(Math.log10(v||1)),m=v/p;return(m<=1?1:m<=2?2:m<=5?5:10)*p};
+// Cumulative hours after each movement: solid = granted on, hatched = still held, so the top edge is all hours raised.
+function impactChart(c,rows,col){
+ if(!rows.length)return'<div class="empty">Nothing has moved yet. The chart fills in with the first gift.</div>';
+ const n=rows.length;let R=0,G=0;const pts=rows.map(f=>{if(f.to===c.id)R+=f.h;else G+=f.h;return{f,R,G}});
+ const mw=$('#main'),W=Math.round(Math.min(720,Math.max(300,(mw?mw.clientWidth:760)-42))),narrow=W<480;
+ const ml=narrow?34:42,mr=narrow?78:104,mt=14,mb=30,pw=W-ml-mr,Hh=narrow?200:230,ph=Hh-mt-mb;
+ const step=niceStep(Math.max(c.goal,R)*1.08/5),ymax=Math.ceil(Math.max(c.goal,R)*1.08/step)*step;
+ const x=i=>ml+i/n*pw,y=v=>mt+ph-v/ymax*ph,f1=v=>v.toFixed(1);
+ let gTop='',rTop='';pts.forEach((p,k)=>{gTop+=`L${f1(x(k))},${f1(y(p.G))}L${f1(x(k+1))},${f1(y(p.G))}`;rTop+=`L${f1(x(k))},${f1(y(p.R))}L${f1(x(k+1))},${f1(y(p.R))}`});
+ const o=`M${f1(x(0))},${f1(y(0))}`,gBack=pts.map((p,k)=>`L${f1(x(k+1))},${f1(y(p.G))}L${f1(x(k))},${f1(y(p.G))}`).reverse().join('');
+ const ticks=[];for(let v=0;v<=ymax+1e-9;v+=step)ticks.push(v);
+ const grid=ticks.map(v=>`<line x1="${ml}" x2="${ml+pw}" y1="${f1(y(v))}" y2="${f1(y(v))}"/><text x="${ml-6}" y="${f1(y(v)+4)}" text-anchor="end">${esc(fmt(v))}${v?' h':''}</text>`).join('');
+ let yR=y(R),yG=y(G);if(yG-yR<16)yG=Math.min(mt+ph-2,yR+16);if(yG-yR<16)yR=yG-16;
+ const d=ts=>new Date(ts).toLocaleDateString([],{month:'short',day:'numeric'});
+ const hits=pts.map((p,k)=>{const f=p.f,inn=f.to===c.id,t=`#${k+1} · ${d(f.ts)} · ${inn?(FKIND[f.kind]||'Gift')+' from '+nameOf(f.from)+', +':'Grant to '+nameOf(f.to)+', −'}${fmt(f.h)} h · raised ${fmt(p.R)} h, granted ${fmt(p.G)} h, held ${fmt(p.R-p.G)} h`;return`<rect class="hit" x="${f1(x(k))}" y="${mt}" width="${f1(Math.max(1,pw/n))}" height="${ph}"><title>${esc(t)}</title></rect>`}).join('');
+ const goal=c.goal&&c.goal<=ymax?`<line class="igoal" x1="${ml}" x2="${ml+pw}" y1="${f1(y(c.goal))}" y2="${f1(y(c.goal))}"/><text class="ilab" x="${ml+6}" y="${f1(y(c.goal)-6)}">Goal ${esc(fmt(c.goal))} h</text>`:'';
+ const sum=`${fmt(R)} hours raised in ${pts.filter(p=>p.f.to===c.id).length} gifts, ${fmt(G)} granted on and ${fmt(R-G)} held, against a goal of ${fmt(c.goal)} hours.`;
+ return`<svg viewBox="0 0 ${W} ${Hh}" width="${W}" role="img" aria-label="${esc(sum)}" style="--cc:${col}"><defs><pattern id="ihatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" style="fill:${col};fill-opacity:.3"/><rect width="2.5" height="6" style="fill:${col}"/></pattern></defs>
+ <g class="igrid">${grid}</g><path d="${o}${rTop}${gBack}Z" style="fill:url(#ihatch)"/><path d="${o}${gTop}L${f1(x(n))},${f1(y(0))}Z" style="fill:${col}"/>
+ <path d="${o}${gTop}" class="isep"/><path d="${o}${rTop}" class="itop" style="stroke:${col}"/><line class="ibase" x1="${ml}" x2="${ml+pw}" y1="${f1(y(0))}" y2="${f1(y(0))}"/>${goal}
+ <text class="ilab" x="${ml+pw+8}" y="${f1(yR+4)}">Raised ${esc(fmt(R))} h</text><text class="ilab" x="${ml+pw+8}" y="${f1(yG+4)}">Granted ${esc(fmt(G))} h</text>
+ <text x="${ml}" y="${Hh-8}">${esc(d(rows[0].ts))}</text><text x="${ml+pw}" y="${Hh-8}" text-anchor="end">${esc(d(rows[n-1].ts))}</text>${narrow?'':`<text x="${f1(ml+pw/2)}" y="${Hh-8}" text-anchor="middle">Gifts and grants, in ledger order</text>`}
+ ${hits}</svg>`}
+let sigRun=0;
+async function sigSweep(ids){const run=++sigRun;let ok=0,bad=0;for(const id of ids){const p=await txProof(id);if(run!==sigRun)return;if(!p)continue;if(p.sig&&(!p.b||p.hashOk))ok++;else bad++}
+ const e=$('#isig');if(e){e.className=bad?'bad':'ok';e.innerHTML=sigLine(ok,bad)}}
+const sigLine=(ok,bad)=>bad?`<i>✗</i> ${bad} of ${ok+bad} signatures failed the check`:`<i>✓</i> All ${ok} signatures, and the blocks that hold them, checked again in this browser`;
+function viewImpact(id){const F=fundModel(),c=F.V.causes[id],m=meM(),me=N.me&&N.me.addr,col=F.col[id]||'var(--mut)',live=N.mode==='live',tip=F.tip;
+ const rows=F.fl.filter(f=>f.to===id||(f.from===id&&f.kind==='grant')),ins=rows.filter(f=>f.to===id),outs=rows.filter(f=>f.from===id);
+ const P=fifo(F,id),ok=F.audit.get(id),ne=Object.keys(c.endorsed).length,ups=(c.updates||[]).slice().reverse();
+ const donors=new Map();ins.forEach(f=>{const o=donors.get(f.from)||{a:f.from,h:0,n:0};o.h+=f.h;o.n++;donors.set(f.from,o)});
+ const recv=new Map();outs.forEach(f=>{const o=recv.get(f.to)||{a:f.to,h:0,g:[]};o.h+=f.h;o.g.push(f);recv.set(f.to,o)});
+ const people=ups.reduce((s,u)=>s+(u.people||0),0),rep=[...donors.values()].filter(x=>x.n>1).length,goal=c.goal||1;
+ const dt=ts=>new Date(ts).toLocaleDateString([],{dateStyle:'medium'}),wait=P.avgWait==null?null:P.avgWait<60e3?'< 1 min':dur(P.avgWait);
+ let h=connecting()+`<div class="ibar noprint"><a class="lnk" href="#funding">← Funding tracker</a><div class="acts"><button class="btn ghost sm" data-act="print">Print or save as PDF</button><button class="btn ghost sm" data-act="copylink" data-u="${esc(shareUrl('funding/c/'+id))}">Copy link</button><button class="btn ghost sm" data-act="csvcause" data-id="${esc(id)}">Download CSV</button>${m&&me===c.steward?`<button class="btn sea sm" data-act="impact" data-id="${esc(id)}">Post an update</button>`:''}${m&&c.active?`<button class="btn sm" data-act="give" data-to="${esc(id)}">Donate</button>`:''}</div></div>`;
+ h+=`<section class="card ihead" style="--cc:${col}"><p class="ieye"><span class="fdot"></span>Impact report${live?'':' · sandbox demo data'}</p><h2>${esc(c.title)}</h2>${c.desc?`<p>${esc(c.desc)}</p>`:''}
+ <p class="note">${esc([c.where,regionName(c.country)].filter(Boolean).join(', '))}${c.where||c.country?' · ':''}Steward ${fWho(F,c.steward)} · started ${esc(dt(c.created))} ${c.verified?'<span class="badge v">Verified</span>':`<span class="badge">${ne} of ${ENDORSE_N} endorsements</span>`}${c.active?'':' <span class="badge">Closed</span>'}</p>
+ <p class="note">Figures as of ${tip?`block #${tip.height}, sealed ${esc(agoTxt(tip.ts))}`:'an empty ledger'}${F.pending.length?`, with ${F.pending.length} movement${F.pending.length===1?'':'s'} still waiting for a block`:''}.</p></section>`;
+ const tiles=[[fmt(c.raised)+' h','raised',`${Math.round(c.raised/goal*100)}% of the ${fmt(goal)} h goal`,''],
+  [fmt(c.granted)+' h','granted to receivers',c.raised?`${Math.round(c.granted/c.raised*100)}% of what was raised`:'nothing raised yet',''],
+  [String(recv.size),`member${recv.size===1?'':'s'} helped`,outs.length?`${outs.length} grant${outs.length===1?'':'s'}, ${fmt(c.granted/outs.length)} h on average`:'no grants yet',''],
+  [String(donors.size),`donor${donors.size===1?'':'s'}`,rep?`${rep} gave more than once`:`${ins.length} gift${ins.length===1?'':'s'} in all`,''],
+  [wait||'–','from gift to grant',wait?'average wait, first in, first out':'no grants yet','']];
+ if(people)tiles.push([people.toLocaleString(),'people reached','reported by the steward','rep']);
+ h+=`<div class="ftiles">${tiles.map(([n,l,s,k])=>`<div class="card ftile ${k}"><b>${esc(n)}</b><span>${esc(l)}</span><small>${esc(s)}</small></div>`).join('')}</div>`;
+ h+=`<section class="card ichart" style="--cc:${col}"><h2>Hours raised and granted</h2><p class="note">Each step is one gift or grant, in ledger order. Point at a step for its details, or see the full statement below.</p>
+ <div class="fkey"><span><i class="g"></i>Granted to receivers</span><span><i class="h"></i>Held by the cause</span>${c.goal?'<span><i class="gl"></i>Goal</span>':''}</div>${impactChart(c,rows,col)}</section>`;
+ const rl=[...recv.values()].sort((a,b)=>b.h-a.h),base=c.raised||1,pc=v=>Math.max(1.5,v/base*100).toFixed(1);
+ const bars=rl.length||c.bal>1e-9?`<ul class="ibars">${rl.map(r=>`<li><span class="inm">${fWho(F,r.a)}</span><i><s style="width:${pc(r.h)}%"></s></i><b>${esc(fmt(r.h))} h</b><small>${r.g.map(g=>`“${esc(g.note)}”`).join(' ')}</small></li>`).join('')}${c.bal>1e-9?`<li class="held"><span class="inm">Still held</span><i><s style="width:${pc(c.bal)}%"></s></i><b>${esc(fmt(c.bal))} h</b><small>Kept by the cause for future grants. ${c.verified?'Ready to grant.':`Grants start after ${ENDORSE_N} endorsements.`}</small></li>`:''}</ul>`:'<div class="empty">No grants yet.</div>';
+ const upl=ups.length?`<ol class="iups">${ups.map(u=>{const hb=N.state.txIndex[u.id];return`<li><time>${esc(dt(u.ts))}</time><p>${esc(u.text)}</p><small>${u.people?`${esc(u.people.toLocaleString())} people reached · `:''}reported by the steward · ${hb!=null?'block #'+hb:'waiting for a block'}</small></li>`}).join('')}</ol>`:`<div class="empty">No updates yet.${m&&me===c.steward?' Tell donors what their hours made possible.':''}</div>`;
+ h+=`<div class="cols icols" style="--cc:${col}"><section class="card"><h2>Where the hours went</h2><p class="note">Every grant names a member and says what it was for. Bars show each share of the ${esc(fmt(c.raised))} h raised.</p>${bars}</section>
+ <section class="card"><h2>Updates from the steward</h2><p class="note">In ${esc(nameOf(c.steward))}’s own words, signed and kept on the ledger. The ledger checks the hours, not these reports.</p>${upl}</section></div>`;
+ const dl=[...donors.values()].sort((a,b)=>b.h-a.h),ids=[...new Set([c.id,...rows.map(f=>f.tx||f.id),...(c.updates||[]).map(u=>u.id)])];
+ const sealedN=rows.filter(f=>f.blk!=null).length,fair=outs.every(f=>f.to!==c.steward&&F.V.members[f.to]);
+ const cached=ids.map(i=>proofs.get(proofKey(i).key)),done=cached.every(Boolean),bad=done?cached.filter(p=>!(p.sig&&p.hashOk)).length:0;
+ h+=`<div class="cols icols"><section class="card"><h2>Who gave</h2><p class="note">${donors.size} donor${donors.size===1?'':'s'}, ${ins.length} gift${ins.length===1?'':'s'}. Every name links to a member’s public record.</p>${dl.length?`<ul class="idon">${dl.slice(0,40).map(x=>`<li>${fWho(F,x.a)}<span>${esc(fmt(x.h))} h${x.n>1?` · ${x.n} gifts`:''}</span></li>`).join('')}</ul>${dl.length>40?`<p class="note">And ${dl.length-40} more in the statement below.</p>`:''}`:'<div class="empty">No gifts yet.</div>'}</section>
+ <section class="card"><h2>Checks anyone can repeat</h2><ul class="fchk ichk">
+ <li class="${ok?'ok':'bad'}"><i>${ok?'✓':'✗'}</i> ${ok?`Books balance: ${esc(fmt(c.raised))} h raised = ${esc(fmt(c.granted))} h granted + ${esc(fmt(c.bal))} h held`:'The books do not balance'}</li>
+ <li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${ne?'Endorsed by '+esc(Object.keys(c.endorsed).map(nameOf).join(', ')):'No endorsements yet'}${c.verified?'':` (${ENDORSE_N} needed before grants)`}</li>
+ <li class="${fair?'ok':'bad'}"><i>${fair?'✓':'✗'}</i> ${outs.length?`${outs.length===1?'The grant':`All ${outs.length} grants`} went to member${outs.length===1?'':'s'} other than the steward`:'No grants yet'}</li>
+ <li class="${sealedN===rows.length?'ok':'wait'}"><i>${sealedN===rows.length?'✓':'◌'}</i> ${sealedN} of ${rows.length} movement${rows.length===1?'':'s'} sealed in blocks</li>
+ <li id="isig" class="${done?(bad?'bad':'ok'):'wait'}">${done?sigLine(ids.length-bad,bad):`<i>◌</i> Checking ${ids.length} signatures in this browser…`}</li></ul></section></div>`;
+ if(!done)setTimeout(()=>sigSweep(ids),0);
+ let run=0;
+ h+=`<section class="card istmt"><div class="fmaphead"><div><h2>Full statement</h2><p class="note">Every hour in and out, in ledger order. Open any receipt for its proof.</p></div><button class="btn ghost sm noprint" data-act="csvcause" data-id="${esc(id)}">Download CSV</button></div>${rows.length?`<div class="fscroll"><table class="ftab"><thead><tr><th>When</th><th>Movement</th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th><th>Block</th><th>Receipt</th></tr></thead><tbody>${rows.map(f=>{const inn=f.to===id;run+=inn?f.h:-f.h;return`<tr><td>${esc(dt(f.ts))}</td><td>${inn?`${esc(FKIND[f.kind]||'Gift')} from ${esc(nameOf(f.from))}`:`Grant to ${esc(nameOf(f.to))}: ${esc(f.note)}`}</td><td class="r">${inn?esc(fmt(f.h)):''}</td><td class="r">${inn?'':esc(fmt(f.h))}</td><td class="r">${esc(fmt(r2(run)))}</td><td>${f.blk!=null?'#'+f.blk:'waiting'}</td><td><button class="lnk" data-act="receipt" data-id="${esc(f.id)}">${esc(rcptNo(f))}</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty">Nothing has moved yet.</div>'}</section>`;
+ h+=`<p class="note ifoot">Generated by ${esc(BRANDS[brandId()].name)} from ${tip?`block #${tip.height} (${esc(tip.hash.slice(0,16))}…)`:'an empty ledger'} on ${esc(dLong(Date.now()))}. Every figure in hours is recomputed in this browser from signed transactions, and anyone can check them in the Ledger. Updates and people counts are reported by the steward. Time credits are not money, and this is not a financial statement.</p>`;
+ return h}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
@@ -1691,7 +1862,7 @@ function viewInbox(){const m=meM();if(!m)return connecting()+'<div class="empty"
 const AL={mark:Date.now(),pushed:new Set(),desktop:null,install:'unavailable',deskPerm:'unavailable',on:store.get('alerts',true)};
 const seenKey=()=>'seen.'+N.mode+'.'+(N.me?N.me.addr:'');
 const ago=ts=>{const s=Math.max(0,(Date.now()-ts)/1000);return s<60?'now':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d'};
-function goFor(t){if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(['GIVE','GRANT','ENDORSE'].includes(t.type))return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
+function goFor(t){if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(t.type==='GIVE'||t.type==='GRANT')return'funding/r/'+t.id;if(t.type==='IMPACT')return'funding/c/'+(t.data||{}).cause;if(t.type==='ENDORSE')return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
 function notifs(){const me=N.me&&N.me.addr,V=N.view;if(!me||!V.members[me])return[];const out=[],now=Date.now();let n=0;
  const scan=t=>{if(t.from===me)return;const d=t.data||{};
   if(involves(t,me)){out.push({id:t.id,ts:t.ts,text:nameOf(t.from)+' '+describeTx(t),go:goFor(t)});return}
@@ -1783,7 +1954,7 @@ function giveDlg(to){const m=meM();if(!m){joinDlg();return}const V=N.view,C=Obje
  openDlg(`<h2>Donate hours</h2><p class="note">You can give from a positive balance. You have <b>${esc(sfmt(m.bal))} h</b>. Gifts are public on the ledger and cannot be taken back.</p>
  <label class="f">To<select name="to">${C.length?`<optgroup label="Causes">${C.map(c=>`<option value="${esc(c.id)}" ${to===c.id?'selected':''}>${esc(c.title)}${c.verified?' · verified':''}</option>`).join('')}</optgroup>`:''}<optgroup label="Members">${M.map(x=>`<option value="${esc(x.addr)}" ${to===x.addr?'selected':''}>${esc(x.name)}</option>`).join('')}</optgroup></select></label>
  <label class="f">Hours<input name="hours" type="number" min="0.25" max="40" step="0.25" value="${esc(Math.max(0.25,Math.min(1,Math.floor(m.bal*4)/4)))}"></label>
- <label class="f">Note (public)<input name="note" maxlength="200"></label>`,async fd=>{const tx=await act('GIVE',{to:fv(fd,'to'),hours:Number(fd.get('hours')),note:fv(fd,'note')});if(!tx)return false;toast('Thank you. Your gift is being sealed.')},null,'Donate')}
+ <label class="f">Note (public)<input name="note" maxlength="200"></label>`,async fd=>{const tx=await act('GIVE',{to:fv(fd,'to'),hours:Number(fd.get('hours')),note:fv(fd,'note')});if(!tx)return false;toast('Thank you. Your gift is being sealed.');setTimeout(()=>receiptDlg(tx.id),80)},null,'Donate')}
 function causeDlg(){if(!meM()){joinDlg();return}
  openDlg(`<h2>Start a cause</h2><p class="note">A cause collects donated hours and grants them to people who need help. It is verified, and can make grants, once ${ENDORSE_N} members with trade history endorse it. Stewards cannot grant to themselves.</p>
  <label class="f">Name<input name="title" maxlength="70" placeholder="Winter coats for the night shelter"></label>
@@ -1861,7 +2032,7 @@ const isApp=()=>'app' in document.documentElement.dataset;
 function applyLayout(){const r=document.documentElement,small=matchMedia('(max-width: 720px)').matches,l=UI.layout;
  if(l==='site'||(l==='auto'&&!small))delete r.dataset.app;else r.dataset.app=small?'phone':'wide'}
 const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
-function appHead(v){return`<div class="apphead"><h2 class="vt">${TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
+function appHead(v){return`<div class="apphead"><h2 class="vt">${v==='funding'&&(subRoute()||{}).k==='c'?'Impact report':TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
 function setN(v,n){const e=document.querySelector('#appbar [data-v='+v+'] .n');if(e){e.textContent=n>99?'99+':String(n);e.hidden=!n}}
 const SICON={funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  wallet:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h16v12H3zM3 7l12-3v3M15 13h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
@@ -2267,7 +2438,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb7.blocks','sb7.pool','sb7.msgs','demo7','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb8.blocks','sb8.pool','sb8.msgs','demo8','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -2279,6 +2450,7 @@ const ACT={
  detail:async d=>{await picsReady(d.id);detailDlg(d.id)},bid:d=>bidDlg(d.id),award:d=>awardDlg(d.id,d.b),photos:d=>photosDlg(d.id),
  galpick:(d,el)=>{const im=$('#galmain'),s=el.querySelector('img');if(im&&s)im.src=s.src},
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
+ receipt:d=>receiptDlg(d.id),impact:d=>impactUpDlg(d.id),print:()=>window.print(),copylink:async(d,el)=>{await copyText(d.u,'Link');if(el&&el.isConnected){const t=el.textContent;el.textContent='Link copied';setTimeout(()=>{if(el.isConnected)el.textContent=t},1600)}},stmt:()=>stmtDlg(),csvme:()=>csvMine(),csvcause:d=>csvCause(d.id),
  give:d=>giveDlg(d.to),trace:d=>traceDlg(d.id),ftable:()=>{UI.fTable=!UI.fTable;render()},newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
  msg:d=>{if(!meM()){joinDlg();return}if(isMe(d.a))return;UI.thread=d.a;UI.msgRef=d.ref||null;if(dlg.open)dlg.close();if(location.hash==='#inbox')render();else location.hash='#inbox';setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},80)},
  thread:d=>{UI.thread=d.a;UI.msgRef=null;render();setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},30)},newmsg:()=>newMsgDlg(),clearref:()=>{UI.msgRef=null;render()},
@@ -2323,8 +2495,14 @@ document.addEventListener('submit',e=>{const g=e.target.closest('[data-submit=ms
  const f=e.target.closest('[data-submit=note]');if(!f)return;e.preventDefault();const v=f.elements.text.value.trim();if(v)act('NOTE',{trade:f.dataset.id,text:v}).then(t=>{if(t){delete UI.drafts[f.dataset.id];render()}})});
 $('#idsel').addEventListener('change',e=>{const v=e.target.value;if(v==='__new')ACT.newid();else if(v)setMe(v)});
 $('#appBtn').addEventListener('click',()=>appearanceDlg());
-dlg.addEventListener('close',()=>{dlg.refresh=null});
-window.addEventListener('hashchange',()=>{render();window.scrollTo({top:Math.min(window.scrollY,document.querySelector('nav.tabs').offsetTop)})});
+dlg.addEventListener('close',()=>{dlg.refresh=null;if(!dlg.open)dlg.live=null;if(/^#funding\/r\//.test(location.hash))history.replaceState(null,'',location.pathname+location.search+'#funding')});
+// print in light colours whatever the screen mode, so receipts and reports read well on paper
+let prePrint=null;
+window.addEventListener('beforeprint',()=>{const r=document.documentElement;prePrint={mode:r.dataset.mode||null};r.dataset.mode='light'});
+window.addEventListener('afterprint',()=>{if(!prePrint)return;const r=document.documentElement;if(prePrint.mode)r.dataset.mode=prePrint.mode;else delete r.dataset.mode;prePrint=null});
+window.addEventListener('hashchange',e=>{render();const nav=document.querySelector('nav.tabs'),s=subRoute();
+ if((s&&s.k==='c')||/#funding\/c\//.test(e.oldURL||''))window.scrollTo({top:Math.max(0,document.querySelector('main').offsetTop-nav.offsetHeight)});
+ else window.scrollTo({top:Math.min(window.scrollY,nav.offsetTop)})});
 setInterval(()=>{const v=route(),a=document.activeElement;if(!dlg.open&&['auctions','sales','funding'].includes(v)&&!(a&&a.matches&&a.matches('input,textarea,select')))render()},10000);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>NET.api&&NET.api.refreshColors());
 setInterval(()=>{if(route()==='trades'&&!dlg.open&&meM()&&Object.values(N.view.trades).some(T=>T.status==='accepted'&&T.confirms[N.me.addr]&&!T.confirms[otherOf(T,N.me.addr)])){recomputeView();render();scheduleMine()}},5000);
