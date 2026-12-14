@@ -112,7 +112,7 @@ async function verifyTx(tx){
 }
 
 // ================= the rules every node enforces =================
-const emptyState=()=>({members:{},listings:{},trades:{},causes:{},sales:{},reviews:{},groups:{},events:{},vlogs:{},companies:{},mentorships:{},flows:[],txIndex:{},order:0,stats:{hours:0,swaps:0,kudos:0,knowledge:0,trades:0,disputes:0,resolved:0,donated:0,granted:0,bids:0,auctions:0,groups:0,events:0,checkins:0,vhours:0,mentorships:0,graduates:0}});
+const emptyState=()=>({members:{},listings:{},trades:{},causes:{},sales:{},reviews:{},groups:{},events:{},vlogs:{},companies:{},mentorships:{},threads:{},flows:[],txIndex:{},order:0,stats:{hours:0,swaps:0,kudos:0,knowledge:0,trades:0,disputes:0,resolved:0,donated:0,granted:0,bids:0,auctions:0,groups:0,events:0,checkins:0,vhours:0,mentorships:0,graduates:0,threads:0,posts:0,referrals:0,refq:0}});
 const AVRE=/^[0-5][0-6][0-5][0-3][0-7][0-4][0-7]$/;
 const str=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.length<=max;
 const opt=(v,max)=>v==null||str(v,0,max);
@@ -120,7 +120,10 @@ const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
 const hrs=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=40&&Math.abs(v*4-Math.round(v*4))<1e-9;
 const fail=m=>{throw new Error(m)};
 const skillsOf=s=>Array.isArray(s)?s.filter(x=>typeof x==='string').map(x=>x.trim().slice(0,30)).filter(Boolean).slice(0,12):[];
-const limitOf=m=>Math.min(20,3+2*m.vouches+m.done+(m.menteeOf?2:0));
+const limitOf=m=>Math.min(20,3+2*m.vouches+m.done+(m.menteeOf?2:0)+(m.ref?1:0)+Math.min(3,m.refQ||0));
+const FBOARDS={intro:{l:'Introductions',d:'Say hello: what you can offer and what you hope to find.'},tips:{l:'Trading tips',d:'Writing listings, planning swaps and making trades go well.'},value:{l:'Pricing and value',d:'Is it worth the hours? Ask before you list.'},wanted:{l:'Looking for',d:'Ask around for something nobody has listed yet.'},local:{l:'Local groups',d:'Swap days, meet-ups and traders near you.'},safety:{l:'Safety and disputes',d:'Protection, disputes and staying safe.'},mentoring:{l:'Mentoring corner',d:'Mentors and newcomers compare notes.'},ideas:{l:'Ideas for the commons',d:'Suggestions for the community and for this app.'}};
+const FREASONS={spam:'Spam or advertising',money:'Asks for money or payment',abusive:'Abusive or hateful',personal:'Shares private details',prohibited:'Offers something prohibited'};
+const fTarget=(T,r)=>r?T.replies.find(x=>x.id===r):T;
 const MENTOR_MIN=5,MENTEE_MAX=5,GRAD_T=3,GRAD_CHECKS=2;
 const canMentor=m=>!!m&&m.done>=MENTOR_MIN&&(!m.revN||m.revSum/m.revN>=4);
 const mentees=(S,a)=>Object.values(S.mentorships||{}).filter(x=>x.mentor===a&&x.status==='active').length;
@@ -153,6 +156,7 @@ function settle(S,T,outcome,how,now){
  const C=L.cause&&S.causes[L.cause];
  if(C&&n>0){C.bal+=n;C.raised+=n;C.donors[P.addr]=(C.donors[P.addr]||0)+n;P.donated+=n;S.stats.donated+=n;S.flows.push({id:T.id+':c',from:P.addr,to:C.id,h:n,kind:'sale',note:L.title,ts:now})}else P.bal+=n;
  R.bal-=n;P.gave+=h;R.got+=h;R.gave+=sh;P.got+=sh;P.done++;R.done++;
+ for(const [x,y] of [[P,R],[R,P]])if(x.ref&&!x.refAt&&y.addr!==x.ref&&S.members[x.ref]){x.refAt=now;const Rf=S.members[x.ref];Rf.refQ=(Rf.refQ||0)+1;S.stats.refq=(S.stats.refq||0)+1}
  if(L.pillar==='knowledge'){P.knowledge+=h;S.stats.knowledge+=h}
  if(W&&W.pillar==='knowledge'){R.knowledge+=sh;S.stats.knowledge+=sh}
  S.stats.hours+=h+sh;S.stats.trades++;if(W)S.stats.swaps++;
@@ -173,8 +177,10 @@ function applyTx(S,tx,conf,now){
   if(!str(d.name,2,40))fail('Name must be 2–40 characters');
   const nm=d.name.trim();
   if(Object.values(S.members).some(m=>m.name.toLowerCase()===nm.toLowerCase()))fail('That name is taken');
+  if(d.ref!=null&&(typeof d.ref!=='string'||!S.members[d.ref]))fail('This invite link does not match a member here');
   S.order++;
   S.members[a]={addr:a,pub:{x:tx.pub.x,y:tx.pub.y},donated:0,gifts:0,revN:0,revSum:0,hist:[0,0,0,0,0],revGiven:0,events:0,name:nm,n:S.order,joined:now,bal:0,gave:0,got:0,knowledge:0,courtesy:0,tags:{},done:0,vouches:0,vouchedBy:{},vouchGiven:0,jury:0,disputes:0,pending:!conf,...profileFields(d)};
+  if(d.ref){S.members[a].ref=d.ref;S.stats.referrals=(S.stats.referrals||0)+1}
   break}
  case 'PROFILE':Object.assign(me,profileFields(d));break;
  case 'VOUCH':{
@@ -370,6 +376,25 @@ function applyTx(S,tx,conf,now){
    if(T.menteeOf===X.id)delete T.menteeOf}
   else fail('This mentorship has already ended');
   X.ended=now;X.endedBy=a;X.endNote=clean(d.note,280);break}
+ case 'FPOST':{if(!FBOARDS[d.board])fail('Pick a board');if(!str(d.title,5,100))fail('The title needs 5–100 characters');if(!str(d.body,10,4000))fail('Write 10–4000 characters');
+  if(d.listing!=null&&!S.listings[d.listing])fail('Listing not found');
+  const lim=me.done||me.vouches?10:3;if(Object.values(S.threads).filter(x=>x.by===a&&now-x.created<864e5).length>=lim)fail(`You can start ${lim} threads a day`);
+  S.threads[tx.id]={id:tx.id,board:d.board,by:a,title:d.title.trim(),body:d.body.trim(),listing:d.listing||null,created:now,last:now,lastBy:a,replies:[],helpful:{},flags:{},hidden:false,solved:null,solvedAt:null};S.stats.threads=(S.stats.threads||0)+1;break}
+ case 'FREPLY':{const T=S.threads[d.thread];if(!T)fail('Thread not found');if(T.hidden)fail('This thread is hidden after reports');if(!str(d.body,2,2000))fail('Write 2–2000 characters');if(T.replies.length>=500)fail('This thread is full. Start a new one');
+  let n=0;for(const x of Object.values(S.threads))for(const r of x.replies)if(r.by===a&&now-r.at<864e5)n++;if(n>=40)fail('You can post 40 replies a day');
+  T.replies.push({id:tx.id,by:a,body:d.body.trim(),at:now,helpful:{},flags:{},hidden:false});T.last=now;T.lastBy=a;S.stats.posts=(S.stats.posts||0)+1;break}
+ case 'FVOTE':{const T=S.threads[d.thread];if(!T)fail('Thread not found');const P=fTarget(T,d.reply);if(!P)fail('Post not found');if(P.by===a)fail('You cannot mark your own post helpful');const W=S.members[P.by];
+  if(d.on){if(P.helpful[a])fail('You already marked this helpful');P.helpful[a]=now;W.helpful=(W.helpful||0)+1}
+  else{if(!P.helpful[a])fail('You had not marked this helpful');delete P.helpful[a];W.helpful=Math.max(0,(W.helpful||0)-1)}
+  break}
+ case 'FFLAG':{const T=S.threads[d.thread];if(!T)fail('Thread not found');const P=fTarget(T,d.reply);if(!P)fail('Post not found');if(P.by===a)fail('That is your own post');if(!FREASONS[d.reason])fail('Pick a reason');if(P.flags[a])fail('You already reported this');
+  if(!(me.done>=1||me.vouches>=1||me.n<=10))fail('Members with a trade or a vouch can report');P.flags[a]=d.reason;if(Object.keys(P.flags).length>=3)P.hidden=true;break}
+ case 'FSOLVE':{const T=S.threads[d.thread];if(!T)fail('Thread not found');if(T.by!==a)fail('Only the person who started the thread can pick the answer');
+  const prev=T.solved&&T.replies.find(x=>x.id===T.solved),drop=()=>{if(prev){const pm=S.members[prev.by];pm.solved=Math.max(0,(pm.solved||0)-1)}};
+  if(d.reply){const R=T.replies.find(x=>x.id===d.reply);if(!R)fail('Reply not found');if(R.by===a)fail('Pick a reply from someone else');if(R.hidden)fail('That reply is hidden');if(T.solved===R.id)fail('That is already the answer');
+   drop();T.solved=R.id;T.solvedAt=now;const rm=S.members[R.by];rm.solved=(rm.solved||0)+1}
+  else{if(!prev)fail('No answer is picked');drop();T.solved=null;T.solvedAt=null}
+  break}
  case 'SALE':{
   if(!str(d.title,3,70))fail('Name must be 3–70 characters');if(!opt(d.desc,300)||!opt(d.where,60))fail('A field is too long');
   if(typeof d.start!=='number'||typeof d.end!=='number'||d.end<=d.start||d.end-d.start>14*864e5||d.end<=now||d.start>now+60*864e5)fail('A yard sale runs up to 14 days and must end in the future');
@@ -456,7 +481,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo11',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo12',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -531,14 +556,14 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb11.'+k,null)||[];
+ const load=k=>store.get('sb12.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb11.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb11.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb11.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb12.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb12.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb12.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb11.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb12.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
@@ -642,7 +667,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb11.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','sb9.blocks','sb9.pool','sb9.msgs','demo9','sb10.blocks','sb10.pool','sb10.msgs','demo10','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb12.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','sb9.blocks','sb9.pool','sb9.msgs','demo9','sb10.blocks','sb10.pool','sb10.msgs','demo10','sb11.blocks','sb11.pool','sb11.msgs','demo11','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -682,7 +707,7 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo11',K);
+ N.demo=K;store.set('demo12',K);
  const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
  for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],av:['5622601','0131326','3300414','2213700','1400242','1322035'][i],agreed:GUIDE});
@@ -690,7 +715,7 @@ async function seedSandbox(){
  const L=(k,kind,pillar,reach,title,desc,hours,wants,where)=>add(k,'LIST',{kind,pillar,reach,title,desc,hours,wants,where});
  await L(am,'offer','knowledge','remote','Soil and composting consultation','A video call to look at your soil, bins and beds, with a written plan afterwards.',1,'Website help, Spanish practice','Video call');
  const A2=await L(am,'offer','goods','ships','Heirloom okra and pepper seeds','Six packets saved from this season, posted in a padded envelope.',0.5,'Sourdough starter, a printed bag','Accra');
- await L(jo,'offer','service','local','Bike tune-up and brake check','Gears indexed, brakes adjusted, chain cleaned. Bring the bike to my workshop.',1.5,'Piano lessons','Kreuzberg, Berlin');
+ const JB=await L(jo,'offer','service','local','Bike tune-up and brake check','Gears indexed, brakes adjusted, chain cleaned. Bring the bike to my workshop.',1.5,'Piano lessons','Kreuzberg, Berlin');
  await L(jo,'request','knowledge','remote','Beginner piano lessons','Total beginner with a keyboard at home. Evenings in Central European time suit me.',2,'','Video call');
  const P1=await L(pr,'offer','service','remote','Small-business website review','I look over your site and send a short list of fixes for speed, clarity and accessibility.',2,'Spanish lessons, seeds','Online');
  const P2=await L(pr,'offer','goods','ships','Hand block-printed tote bag','Cotton tote printed with my own carved blocks. Posted anywhere.',1,'Illustration, seeds','Kochi');
@@ -784,9 +809,9 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo11',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo12',N.demo);
  const [lu,wa,ha,om]=K2;
- for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],av:['3102103','5503211','1101716','3003307'][i],agreed:GUIDE});
+ for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],av:['3102103','5503211','1101716','3003307'][i],ref:[jo,am,me,so][i].addr,agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
  const LU=await L(lu,'offer','knowledge','remote','Woodworking basics on video','Choosing wood, sharpening a chisel and cutting your first joint.',1,'Spanish practice, photos','Video call');
  const WA=await L(wa,'offer','knowledge','remote','First aid for families','Burns, choking, cuts and when to call for help. One hour on video, any time zone.',1,'Website help, bread','Video call');
@@ -881,6 +906,34 @@ async function seedSandbox(){
  await mine(txs.splice(0));
  await add(pr,'MEND',{id:mo1.id,how:'graduated',note:'Three good trades and a confident listing. Congratulations, Omar!'});
  await mine(txs.splice(0));
+ const f1=await add(om,'FPOST',{board:'intro',title:'Hello from Amman: tiles and Arabic lessons',body:'Hi everyone, I am Omar. I paint tiles by hand and teach Arabic to beginners online.\n\nI would happily swap lessons for help photographing my work, or for tips on growing herbs on a very small balcony.'});
+ const f2=await add(pr,'FPOST',{board:'tips',title:'Three things that got my listings answered',body:'1. Show the result, not just the tools.\n2. Say exactly what is included and how long it takes.\n3. Name two or three things you would gladly swap for.\n\nWhat works for you?'});
+ const f3=await add(wa,'FPOST',{board:'value',title:'How many hours for a two-hour first-aid class for six people?',body:'I teach first aid to families. A class takes two hours, plus about an hour to prepare. Should I ask per person or for the whole class?'});
+ await add(me,'FPOST',{board:'wanted',title:'Anyone with a large-format scanner in Singapore?',body:'I need to scan a few A2 illustrations. Happy to swap a small portrait sketch or an hour of translation.'});
+ const f5=await add(jo,'FPOST',{board:'local',title:'Berlin swap day, first Saturday of each month',body:'We meet at my workshop in Kreuzberg from 10 to 1. Bring things to swap or a skill to offer. I do quick bike checks on the day.',listing:JB.id});
+ const f6=await add(ha,'FPOST',{board:'safety',title:'Shipping across borders: what do you put in the trade notes?',body:'I am about to post a print to Italy. What should I write in the trade notes so a jury could follow it if something went wrong?'});
+ const f7=await add(te,'FPOST',{board:'mentoring',title:'Mentors: what do you cover in a first session?',body:'I usually start with the newcomer’s first listing and a fair number of hours. How do others begin?'});
+ const f8=await add(am,'FPOST',{board:'ideas',title:'Could events show who lives nearby?',body:'Before I plan a seed swap in Accra it would help to see which members are within a short bus ride.'});
+ await mine(txs.splice(0));
+ const r1=await add(pr,'FREPLY',{thread:f1.id,body:'Welcome, Omar! Your tiles are lovely. I can help with photos over a video call.'});
+ await add(so,'FREPLY',{thread:f1.id,body:'Benvenuto! I would love an Arabic lesson in exchange for sourdough coaching.'});
+ await add(te,'FREPLY',{thread:f2.id,body:'Agree on number 2. When I added “includes a printed exercise sheet”, my piano lessons got twice the replies.'});
+ await add(jo,'FREPLY',{thread:f2.id,body:'For repairs I add a before and after photo. People trust what they can see.'});
+ const r3=await add(te,'FREPLY',{thread:f3.id,body:'Count your real time: two hours teaching plus one preparing makes three hours for the whole class. Shared by six families, that is half an hour each. The Value check page puts first aid a little above an average hour, so three hours is, if anything, modest.'});
+ await add(lu,'FREPLY',{thread:f3.id,body:'I price my woodworking workshops for the whole group and let people split it. It keeps things simple.'});
+ await add(so,'FREPLY',{thread:f5.id,body:'I will be in Berlin in March and will bring starter for the swap table!'});
+ const r6=await add(so,'FREPLY',{thread:f6.id,body:'I write the tracking number, the date I posted it, and what is inside. I also take a photo of the parcel before sealing it and ask the other person to confirm when it arrives.'});
+ await add(jo,'FREPLY',{thread:f6.id,body:'Check the customs rules for the country too. Some prints need a customs form with a value, even for a swap.'});
+ await add(pr,'FREPLY',{thread:f7.id,body:'I ask them to open the Value check page with me and price their first listing together. Then we read the safety check on a listing they like.'});
+ await add(te,'FREPLY',{thread:f8.id,body:'Yes please. Even a rough count of members by town would help.'});
+ await mine(txs.splice(0));
+ for(const k of [te,jo,so,am])await add(k,'FVOTE',{thread:f2.id,on:true});
+ for(const k of [am,pr,so,wa])await add(k,'FVOTE',{thread:f3.id,reply:r3.id,on:true});
+ await add(om,'FVOTE',{thread:f1.id,reply:r1.id,on:true});
+ await add(ha,'FVOTE',{thread:f6.id,reply:r6.id,on:true});
+ await add(wa,'FSOLVE',{thread:f3.id,reply:r3.id});
+ await add(ha,'FSOLVE',{thread:f6.id,reply:r6.id});
+ await mine(txs.splice(0));
  const say=async(a,b,text,ref,mins)=>{try{await N.storeImpl.putMsg(await sealMsg(a,b.addr,text,ref,Date.now()-mins*60e3))}catch(e){}};
  await say(pr,so,'Hi Sofia, the review of your bakery site is in your inbox. Could you confirm the trade when you have a moment?',tE.id,50);
  await say(so,pr,'Sorry, busy week at the bakery! Reading it tonight.',tE.id,42);
@@ -928,7 +981,7 @@ function applyAppearance(){
 const nameOf=a=>{const m=N.view.members[a];return m?m.name:/^bb[0-9a-f]{38}$/.test(a)?short(a):'a node'};
 const isMe=a=>!!N.me&&N.me.addr===a;
 const meM=()=>N.me&&N.view.members[N.me.addr];
-const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','volunteer','mentors','value','safety','inbox','trades','network','wallet','people','leaders','ledger','guide'];
+const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','volunteer','mentors','value','safety','forum','invite','inbox','trades','network','wallet','people','leaders','ledger','guide'];
 function route(){const v=(location.hash||'#market').slice(1).split('/')[0];return VIEWNAMES.includes(v)?v:'market'}
 const subRoute=()=>{const p=(location.hash||'').slice(1).split('/');return p.length>=3&&p[2]?{k:p[1],id:p[2]}:null};
 function render(){
@@ -941,6 +994,8 @@ function render(){
  if(v==='network')mountNet();
  if(v==='market')mountSquare();
  if(v==='value')wireValue();
+ if(v==='forum')wireForum();
+ if(v==='invite')wireInvite();
  if(v==='inbox'){const el=$('#msgs');if(el)el.scrollTop=el.scrollHeight}
  updateBadges();
  if(v==='funding')openFromHash();
@@ -1054,7 +1109,7 @@ const VIEWS={
   const lim=m?limitOf(m):3,pct=m?Math.min(50,Math.abs(m.bal)/Math.max(lim,1)*50):0;
   h+=`<div class="cols"><section class="card"><p class="note">Time balance${m?'':' · not joined yet'}</p><div class="big">${m?esc(sfmt(m.bal)):'0'} h</div>
   <div class="meter" aria-hidden="true"><i class="${m&&m.bal<0?'neg':''}" style="${m&&m.bal<0?`right:50%;width:${pct}%`:`left:50%;width:${pct}%`}"></i><s></s></div>
-  <p class="note">Your credit limit is −${lim} h: 3 h to start, plus 2 h for each vouch and 1 h for each completed trade, up to 20 h.</p>
+  <p class="note">Your credit limit is −${lim} h: 3 h to start, plus 2 h for each vouch and 1 h for each completed trade${m&&m.menteeOf?', 2 h while you have a mentor':''}${m&&m.ref?', 1 h for joining with an invite':''}${m&&m.refQ?', '+Math.min(3,m.refQ)+' h for people you invited who made a first trade':''}, up to 20 h. <a class="lnk" href="#invite">Invite friends</a> to raise it.</p>
   ${m?`<div class="kv"><div><b>${esc(fmt(m.gave))}</b>hours given</div><div><b>${esc(fmt(m.got))}</b>hours received</div><div><b>${esc(fmt(m.knowledge))}</b>knowledge shared</div><div><b>${m.revN}</b>reviews received</div><div><b>${m.vouches}</b>vouches</div><div><b>${m.done}</b>trades</div><div><b>${m.jury}</b>jury votes</div><div><b>${esc(fmt(m.donated))}</b>hours donated</div><div><b>${esc(fmt(m.gifts))}</b>hours given to you</div></div>
   ${Object.keys(m.tags).length?`<p style="margin-top:14px">${Object.entries(m.tags).sort((a,b)=>b[1]-a[1]).map(([t,n])=>`<span class="badge">${esc(t)} × ${n}</span>`).join(' ')}</p>`:''}
   ${m.vouches?`<p class="note">Vouched for by ${Object.keys(m.vouchedBy).map(x=>esc(nameOf(x))).join(', ')}.</p>`:''}`:'<p><button class="btn" data-act="join">Join with this identity</button></p>'}
@@ -1112,12 +1167,12 @@ const VIEWS={
  give(){return viewGive()},
  funding(){return viewFunding()},
  volunteer(){return viewVolunteer()},
- mentors(){return viewMentors()},value(){return viewValue()},safety(){return viewSafety()},
+ mentors(){return viewMentors()},value(){return viewValue()},safety(){return viewSafety()},forum(){return viewForum()},invite(){return viewInvite()},
  inbox(){return viewInbox()},
  guide(){return GUIDE_HTML()}
 };
 function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.causes[id].title+'”':'a cause';const L=id=>V.listings[id]?'“'+V.listings[id].title+'”':'a listing';const tr=id=>{const T=V.trades[id];return T?L(T.listing):'a trade'};
- switch(t.type){case'JOIN':return'joined'+(d.country?' from '+regionName(d.country):'');case'PROFILE':return'updated their profile';case'VOUCH':return'vouched for '+nameOf(d.to);
+ switch(t.type){case'JOIN':return'joined'+(d.country?' from '+regionName(d.country):'')+(d.ref?' with '+nameOf(d.ref)+'’s invite':'');case'PROFILE':return'updated their profile';case'VOUCH':return'vouched for '+nameOf(d.to);
  case'LIST':return d.auction?'auctioned “'+d.title+'”, bids from '+fmt(d.auction.reserve)+' h':(d.sale?'added “'+d.title+'” to a yard sale · ':(d.kind==='offer'?'offered ':'asked for ')+'“'+d.title+'” · ')+fmt(d.hours)+' h';case'DELIST':return'withdrew '+L(d.id);case'REPORT':return'reported '+L(d.listing);
  case'PROPOSE':return'proposed a trade for '+L(d.listing)+(d.swap?' with a swap':'');case'ACCEPT':return'accepted the trade for '+tr(d.trade);case'CANCEL':return'cancelled the trade for '+tr(d.trade);
  case'CONFIRM':return'confirmed '+tr(d.trade)+' happened';case'FINALIZE':return'finalized '+tr(d.trade)+' after silence';case'DISPUTE':return'disputed '+tr(d.trade);
@@ -1135,6 +1190,9 @@ function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.c
  case'COMPANY':return'started the company team “'+d.name+'”';
  case'MENTOR':return d.on?'is mentoring newcomers in '+(d.areas||[]).map(x=>SECTORS[x]?SECTORS[x].l.toLowerCase():x).join(', '):'stopped taking new mentees';
  case'MASK':return'asked '+nameOf(d.mentor)+' to be their mentor';
+ case'FPOST':return'started “'+clip(d.title,60)+'” in '+(FBOARDS[d.board]?FBOARDS[d.board].l:'the forum');
+ case'FREPLY':case'FVOTE':case'FFLAG':case'FSOLVE':{const T=(V.threads||{})[d.thread],tt=T?'“'+clip(T.title,60)+'”':'a thread';
+  if(t.type==='FREPLY')return'replied to '+tt;if(t.type==='FVOTE')return d.on?'found a post helpful in '+tt:'took back a helpful mark in '+tt;if(t.type==='FFLAG')return'reported a post in '+tt;return d.reply?'picked an answer in '+tt:'unmarked the answer in '+tt}
  case'MREPLY':case'MCHECK':case'MEND':{const X=(V.mentorships||{})[d.id],w=X?(t.from===X.mentor?nameOf(X.mentee):nameOf(X.mentor)):'';
   if(t.type==='MREPLY')return(d.ok?'agreed to mentor ':'could not mentor ')+(X?nameOf(X.mentee):'a newcomer');if(t.type==='MCHECK')return'logged a mentoring session'+(w?' with '+w:'');
   return d.how==='graduated'?'graduated '+(X?nameOf(X.mentee):'a newcomer')+' from mentoring':X&&X.status==='withdrawn'&&t.from===X.mentee?'withdrew a mentoring request':'ended mentoring'+(w?' with '+w:'')}
@@ -1142,6 +1200,11 @@ function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.c
  default:return t.type}}
 function involves(t,addr){if(t.from===addr)return true;const d=t.data||{},V=N.view;
  if(['VOUCH','GIVE','GRANT'].includes(t.type)&&d.to===addr)return true;
+ if(t.type==='JOIN'&&d.ref===addr)return true;
+ if(['FREPLY','FVOTE','FSOLVE'].includes(t.type)){const T=(V.threads||{})[d.thread];if(T){
+  if(t.type==='FREPLY'&&(T.by===addr||T.replies.some(r=>r.by===addr&&r.at<t.ts)))return true;
+  if(t.type==='FVOTE'&&d.on){const P=fTarget(T,d.reply);if(P&&P.by===addr)return true}
+  if(t.type==='FSOLVE'&&d.reply){const P=fTarget(T,d.reply);if(P&&P.by===addr)return true}}}
  if(t.type==='IMPACT'){const C=V.causes[d.cause];if(C&&C.donors[addr])return true}
  if(t.type==='VLOG'){const C=V.causes[d.cause];if(C&&(C.steward===addr||(t.from===C.steward&&C.endorsed[addr])))return true}
  if(t.type==='VCHECK'){const Lg=V.vlogs[d.log];if(Lg&&Lg.by===addr)return true}
@@ -1273,7 +1336,7 @@ function netSide(){
 
 // ================= guide =================
 function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
- <div class="toc">${[['how','How it works'],['trust','Trust and credit'],['disputes','Disputes'],['life','Life areas'],['reviews','Reviews and reputation'],['app','Phone app'],['skills','Skill exchange'],['groups','Group trades'],['events','Events'],['leaders','Leaderboard and badges'],['msg','Messages and alerts'],['give','Giving'],['sales','Yard sales'],['auctions','Auctions'],['photos','Photos and graphics'],['mentor','Mentorship'],['value','Value and safety'],['rules','Community guidelines'],['safety','Safety'],['privacy','What is public'],['run','Running a commons']].map(([i,l])=>`<button class="btn ghost sm" data-act="goto" data-to="g-${i}">${l}</button>`).join('')}</div>
+ <div class="toc">${[['how','How it works'],['trust','Trust and credit'],['disputes','Disputes'],['life','Life areas'],['reviews','Reviews and reputation'],['app','Phone app'],['skills','Skill exchange'],['groups','Group trades'],['events','Events'],['leaders','Leaderboard and badges'],['msg','Messages and alerts'],['give','Giving'],['sales','Yard sales'],['auctions','Auctions'],['photos','Photos and graphics'],['mentor','Mentorship'],['forum','Forum'],['invite','Invites'],['value','Value and safety'],['rules','Community guidelines'],['safety','Safety'],['privacy','What is public'],['run','Running a commons']].map(([i,l])=>`<button class="btn ghost sm" data-act="goto" data-to="g-${i}">${l}</button>`).join('')}</div>
  <h2 id="g-how">How ${esc(B.name)} works</h2>
  <p>You post what you can offer and what you are looking for: goods, services or knowledge. Each listing carries a value in hours. When two people agree, the one who receives pays in time credits, or you swap one listing for another and only the difference moves. Nobody ever pays or receives money.</p>
  ${pillarsCard()}
@@ -1311,6 +1374,10 @@ function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
  <ul><li>Add up to ${MAXIMG} photos to a listing. They are resized in your browser before they are saved, and the ledger keeps a pointer to each one.</li><li>A listing without a photo gets an illustration drawn from its kind and title.</li><li>Every ticket shows how its value compares with similar offers, the owner's trust record, how many people are interested or bidding, and how it is delivered. Open a ticket for the full charts.</li></ul>
  <h2 id="g-mentor">Mentorship</h2>
  <ul><li>Members with at least ${MENTOR_MIN} completed trades and an average rating of 4 stars or more can mentor newcomers in the life areas they choose, up to 5 at a time.</li><li>Members with fewer than ${MENTEE_MAX} completed trades see their best mentor matches, weighed by life area, skills they want to learn, place, language and reputation, and can ask one mentor at a time.</li><li>Sessions are logged on the ledger. While a mentorship is active the newcomer’s credit limit is 2 hours higher. After ${GRAD_CHECKS} sessions and ${GRAD_T} completed trades the mentor can graduate them, which counts toward the Mentor badge. <a class="lnk" href="#mentors">Open Mentorship</a></li></ul>
+ <h2 id="g-forum">Forum</h2>
+ <ul><li>Eight boards: Introductions, Trading tips, Pricing and value, Looking for, Local groups, Safety and disputes, Mentoring corner, and Ideas for the commons. You can attach one of your listings to a thread.</li><li>Mark posts helpful, and pick the reply that answered your question. Picked answers count toward the Helper badge and your community score.</li><li>Posts are signed, public to members and permanent. Members with a trade or a vouch can report a post; three reports hide it. <a class="lnk" href="#forum">Open the forum</a></li></ul>
+ <h2 id="g-invite">Invites</h2>
+ <ul><li>Every member has a personal invite link. People who join with it start with 1 extra hour of credit.</li><li>When someone you invited completes a first trade with someone other than you, your credit limit rises by 1 hour, up to 3, and it counts toward the Ambassador badge.</li><li>Invite real people only. Rewards are credit, never money. <a class="lnk" href="#invite">Get your invite link</a></li></ul>
  <h2 id="g-value">Value check, protection and policies</h2>
  <ul><li>The value check compares a listing’s hours with similar offers and trades here, with equal time, and with a rough industry reference. New listings show the typical hours as you type. <a class="lnk" href="#value">Open the value check</a></li><li>Every listing shows a safety check, and every trade shows how far it is through its four protection steps. A policy check flags anything prohibited before you post.</li><li>Policies, the compliance scan and your downloadable barter record are on the <a class="lnk" href="#safety">Trust and safety</a> page.</li></ul>
  <h2 id="g-rules">Community guidelines ${GUIDE}</h2>
@@ -1333,7 +1400,7 @@ function openDlg(html,onSubmit,onInput,okLabel,noCancel){
  if(!dlg.open)dlg.showModal();const first=f.querySelector('input:not([type=radio]):not([type=checkbox]),select,textarea');first&&first.focus()}
 const fv=(fd,k)=>String(fd.get(k)||'').trim();
 const radio=(n,v,l,c)=>`<label><input type="radio" name="${n}" value="${v}" ${c?'checked':''}> ${l}</label>`;
-function joinDlg(){if(needAcct()){signInDlg(()=>{if(!meM())joinDlg()});return}openDlg(`<h2>Join the commons</h2><p class="note">This makes a key pair in your browser and records your membership on the ledger. Everything you sign is public to members.</p>
+function joinDlg(){if(needAcct()){signInDlg(()=>{if(!meM())joinDlg()});return}openDlg(`<h2>Join the commons</h2><p class="note">This makes a key pair in your browser and records your membership on the ledger. Everything you sign is public to members.</p>${refJoinBox()}
  <label class="f">Name<input name="name" maxlength="40" required autocomplete="nickname"></label>
  <div class="row2"><label class="f">Country<select name="country">${countryOpts('','Choose…')}</select></label><label class="f">Town or area<input name="where" maxlength="60" placeholder="Optional"></label></div>
  <div class="row2"><label class="f">Languages<input name="langs" maxlength="80" placeholder="English, Swahili"></label><label class="f">Skills<input name="skills" placeholder="cooking, guitar, plumbing"></label></div>
@@ -1343,7 +1410,7 @@ function joinDlg(){if(needAcct()){signInDlg(()=>{if(!meM())joinDlg()});return}op
  <label class="agree"><input type="checkbox" name="agree" value="1"> I agree to the community guidelines and understand my activity is public on the ledger.</label>`,async fd=>{
   if(fv(fd,'name').length<2)throw new Error('Name must be at least 2 characters');
   if(!fd.get('agree'))throw new Error('Please agree to the community guidelines');
-  const k=await ensureKey();const tx=await act('JOIN',{name:fv(fd,'name'),country:fv(fd,'country'),where:fv(fd,'where'),langs:fv(fd,'langs'),bio:fv(fd,'bio'),skills:fv(fd,'skills').split(','),learn:fv(fd,'learn').split(','),agreed:GUIDE},k);if(!tx)return false;
+  const k=await ensureKey();const tx=await act('JOIN',{name:fv(fd,'name'),country:fv(fd,'country'),where:fv(fd,'where'),langs:fv(fd,'langs'),bio:fv(fd,'bio'),skills:fv(fd,'skills').split(','),learn:fv(fd,'learn').split(','),agreed:GUIDE,...refData()},k);if(!tx)return false;store.set('ref',null);
   if(k.label==='Me'||k.label==='New identity'){k.label=fv(fd,'name');store.set('keys',N.keys)}toast('Welcome, '+fv(fd,'name')+'. Your membership is being sealed into the chain.')},null,'Join')}
 function listDlg(opts){opts=opts||{};const m=meM(),V=N.view,sale=opts.sale&&V.sales[opts.sale],auc=!!opts.auction,fixed=auc||sale||opts.gift;
  const causes=Object.values(V.causes).filter(c=>c.active),canPics=N.mode==='sandbox'||!!N.assets||!!N.fb,pics=[];
@@ -2352,7 +2419,7 @@ function viewSafety(){const V=N.view,m=meM(),B=BRANDS[brandId()],ref=refHour();l
  <h2 id="s-checks">Safety checks</h2>
  <p>Before you propose a trade, the listing shows a safety check worked out from the ledger. It looks at:</p>
  <ul><li>The other person’s record: completed trades, vouches, reputation, broken or lost trades and low ratings.</li><li>Reports from other members, and what they were for.</li><li>The listing’s text against the policies below, and whether it asks far more hours than similar offers.</li><li>Life-area advice, for example for housing, care, rides and shipping.</li><li>Your mentor, if you have one, so you can ask them first.</li></ul>
- <p>The same policy check runs while you write a listing. Anything on the prohibited list has to be removed before it can be posted.</p>
+ <p>The same policy check runs while you write a listing. Anything on the prohibited list has to be removed before it can be posted. Questions? Ask in <a class="lnk" href="#forum/b/safety">Safety and disputes</a> in the forum.</p>
  <h2 id="s-policies">Policies</h2>
  <p class="note">Policies version ${POLICY_V}, in effect from ${esc(new Date(POLICY_FROM).toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'}))}. Joining means agreeing to the community guidelines; the other policies explain how they are applied.</p>
  <div class="polacc">
@@ -2363,6 +2430,8 @@ function viewSafety(){const V=N.view,m=meM(),B=BRANDS[brandId()],ref=refHour();l
  <details><summary>Trade protection and disputes</summary><p>Hours move only when both sides confirm. A silent side has ${esc(N.net.silenceText)} before the other can finalize. Either side can dispute a trade in progress; disputes settle by agreement or by a jury of up to ${JURY} members outside the trade who had a completed trade or a vouch before the dispute opened. With no majority, half value applies. Votes are public and signed.</p></details>
  <details><summary>Reviews and reports</summary><p>Only the two people in a completed trade can review it, once each, within ${REVIEW_DAYS} days. Reviews cannot be edited or deleted; the person reviewed can reply once. Members with trade history or a vouch can report a listing; three reports hide it for everyone and lower the owner’s reputation.</p></details>
  <details><summary>Mentorship code</summary><ul><li>Mentoring is free. Mentors never ask for hours, gifts or favours in return.</li><li>Never pressure a newcomer to trade with you. If you do trade together, say so in the trade message.</li><li>Keep session notes on the ledger short and free of private details.</li><li>Either side can end a mentorship at any time, and report a problem like any other.</li></ul></details>
+ <details><summary>Forum</summary><ul><li>Posts and replies are signed, public to members and permanent. Keep addresses, phone numbers and payment details out of them.</li><li>No paid deals, no advertising outside barter, no harassment. Asking about the rules is always fine.</li><li>Members with a trade or a vouch can report a post; three reports hide it for everyone.</li><li>New members can start 3 threads a day and others 10. Everyone can post up to 40 replies a day.</li></ul></details>
+ <details><summary>Invites and referrals</summary><ul><li>Invite real people you know. One identity per person: inviting your own second account breaks the guidelines.</li><li>Rewards are credit, never money: 1 extra hour for the new member, and 1 hour of credit limit for the person who invited them once they complete a first trade with someone else, up to 3 hours.</li><li>Nobody may charge, pay or ask for favours in return for an invite.</li></ul></details>
  <details><summary>Privacy and the public ledger</summary><p>Everything you sign is public and permanent: your name, profile, listings, trades, notes, statements, votes, reviews and mentoring sessions. Keep addresses and phone numbers out of them. Private messages are encrypted end to end and kept off the ledger. Nobody on ${esc(B.name)} should ever ask for your passwords, bank details or identity documents.</p></details>
  <details><summary>Taxes and local law</summary><p>Bartering is not tax-free everywhere. In some countries, including the United States, the fair value of goods and services you receive through barter can count as income. Keep a record of your trades (download it below) and ask a local tax adviser if you are unsure. Contracts, leases, licences and insurance follow the law where you live. This page is not legal or tax advice.</p></details>
  <details><summary>How the rules are enforced</summary><p>There is no central administrator who can edit or delete the ledger. Rules are enforced by the ledger itself (credit limits, confirmations, dispute windows), by member reports that hide listings, by juries, and by reputation, which falls with hidden listings, broken trades and lost disputes.</p></details></div>
@@ -2459,7 +2528,7 @@ function valueResult(q){const r=valueOf(q),V=VVERD[r.verdict],ref=refHour(),um={
  <li><b>Industry reference</b> for work uses rough pay ratios between kinds of work, rounded from typical national wage figures. For things, it turns a local price into hours with your reference hour; used goods are scaled by condition. Real rates vary a lot from place to place, so treat it as a guide.</li>
  <li>The suggestion is the middle of the values available. An ask inside a typical range, or within about a third of the suggestion, counts as fair. Nothing here is binding: you and the other person agree the hours.</li></ul></section>`}
 function viewValue(){const q=UI.vq,sec=SECTORS[q.sector]?q.sector:'services',work=!!WORKSECT[sec],auto=VINDEX.find(v=>v[0]===vskill(q.q));let h=connecting();
- h+=`<section class="card vintro"><h2>Is it worth the hours?</h2><p>Is a listing worth the hours asked? This compares it three ways: what similar things go for on ${esc(BRANDS[brandId()].name)}, equal time, and a rough industry reference. Nothing here handles money.</p></section>
+ h+=`<section class="card vintro"><h2>Is it worth the hours?</h2><p>Is a listing worth the hours asked? This compares it three ways: what similar things go for on ${esc(BRANDS[brandId()].name)}, equal time, and a rough industry reference. Nothing here handles money. Not sure? Ask other traders in <a class="lnk" href="#forum/b/value">Pricing and value</a>.</p></section>
  <div class="vwrap"><form id="vform" class="card vform" autocomplete="off" novalidate>
  <label class="f">Life area<select id="vsector" name="sector">${Object.entries(SECTORS).map(([k,x])=>`<option value="${k}" ${k===sec?'selected':''}>${x.l}</option>`).join('')}</select></label>
  <label class="f">What is it?<input id="vq" name="q" maxlength="80" value="${esc(q.q)}" placeholder="for example bike tune-up, piano lesson, armchair"></label>
@@ -2477,6 +2546,125 @@ function wireValue(){const f=$('#vform');if(!f||f.dataset.w)return;f.dataset.w='
   $('#vres').innerHTML=valueResult(UI.vq)};
  f.addEventListener('input',up);f.addEventListener('change',up);f.addEventListener('submit',e=>e.preventDefault());$('#vres').innerHTML=valueResult(UI.vq)}
 function saveRef(){const c=$('#refcur'),r=$('#refrate');if(!c||!r)return;const o=store.get('refhour',null)||{},cur=c.value.trim().slice(0,6),rate=Number(r.value)||0;if(cur!==(o.cur||'')||rate!==(Number(o.rate)||0))store.set('refhour',{cur,rate})}
+UI.fq='';UI.fsort='latest';UI.fdraft={};
+// ================= referrals =================
+const REF_MAX=3;
+const refCode=a=>String(a||'').slice(2,12);
+const inviteUrl=a=>location.origin+location.pathname+'?ref='+refCode(a)+'#invite';
+const refByCode=c=>c?Object.values(N.view.members).find(m=>refCode(m.addr)===c)||null:null;
+const pendingRef=()=>{const r=store.get('ref',null);if(!r||!r.code||Date.now()-r.at>30*864e5)return null;const m=refByCode(r.code);return m&&!(N.me&&m.addr===N.me.addr)?m:null};
+const refData=()=>{const p=pendingRef();return p?{ref:p.addr}:{}};
+const refJoinBox=()=>{const p=pendingRef();return p?`<p class="rjoin">${avatarOf(p.addr,32)}<span>Invited by <b>${esc(p.name)}</b>. You start with 1 extra hour of credit.</span></p>`:''};
+const invitees=a=>Object.values(N.view.members).filter(m=>m.ref===a).sort((x,y)=>y.joined-x.joined);
+const inviteMsg=()=>store.get('rmsg','')||`Join me on ${BRANDS[brandId()].name}, where people trade skills, goods and time instead of money. Join with my link and you start with an extra hour of credit:`;
+const mailInvite=(msg,url)=>'mailto:?subject='+encodeURIComponent('Join me on '+BRANDS[brandId()].name)+'&body='+encodeURIComponent(msg+'\n\n'+url);
+{const c=new URLSearchParams(location.search).get('ref');if(c&&/^[0-9a-f]{10}$/.test(c)){store.set('ref',{code:c,at:Date.now()});history.replaceState(null,'',location.pathname+(location.hash||'#invite'))}}
+function viewInvite(){const V=N.view,m=meM(),B=BRANDS[brandId()];let h=connecting();
+ const top=Object.values(V.members).filter(x=>x.refQ).sort((a,b)=>b.refQ-a.refQ||a.n-b.n).slice(0,5);
+ const rules=`<section class="card"><h2>How invites work</h2><ol class="rrules">
+ <li><b>Share your link</b> with people you know. When they join with it, the ledger records who invited them.</li>
+ <li><b>They start ahead.</b> Members who join with an invite get 1 extra hour of credit.</li>
+ <li><b>You are rewarded when they trade.</b> Once someone you invited completes a first trade with someone other than you, your credit limit goes up by 1 hour, up to ${REF_MAX} hours, and it counts toward the Ambassador badge.</li>
+ <li><b>Fair play.</b> Invite real people only: one identity per person, so inviting your own second account breaks the guidelines. Nobody pays or is paid to join, and no hours move for an invite. See the <a class="lnk" href="#safety">invite policy</a>.</li></ol></section>`;
+ if(!m){const p=pendingRef();
+  h+=p?`<section class="card rhero rwelcome"><div class="mhead">${avatarOf(p.addr,64)}<div><p class="vtag">You are invited</p><h2>${esc(p.name)} invited you to ${esc(B.name)}</h2></div></div><p>${esc(B.name)} is a marketplace where people trade goods, skills and time without money. ${esc(p.name)}${p.where?' trades from '+esc(p.where)+' and':''} has completed ${p.done} trade${p.done===1?'':'s'} here. Join with this invite and you start with 1 extra hour of credit.</p><div class="acts"><button class="btn" data-act="join">Join the commons</button><button class="btn ghost" data-act="person" data-a="${esc(p.addr)}">About ${esc(p.name)}</button></div></section>`
+   :`<section class="card rhero"><h2>Invite people you trust</h2><p>Every member gets a personal invite link. Join the commons to get yours.</p><div class="acts"><button class="btn" data-act="join">Join the commons</button></div></section>`;
+  return h+rules}
+ const url=inviteUrl(m.addr),mine=invitees(m.addr),q=mine.filter(x=>x.refAt).length,earned=Math.min(REF_MAX,m.refQ||0),msg=inviteMsg();
+ const lv=[1,5,15].filter(t=>q>=t).length,nextT=[1,5,15].find(t=>q<t);
+ h+=`<section class="card rhero"><h2>Invite people you trust</h2><p>Share your link. People who join with it start with 1 extra hour of credit, and each one who completes a first trade raises your credit limit by 1 hour, up to ${REF_MAX}.</p>
+ <div class="rlink"><input id="rlink" readonly value="${esc(url)}" aria-label="Your invite link"><button class="btn" data-act="copylink" data-u="${esc(url)}">Copy link</button></div>
+ <label class="f">Message to send with it<textarea id="rmsg" maxlength="400">${esc(msg)}</textarea></label>
+ <div class="acts">${navigator.share?'<button class="btn sea" data-act="rshare">Share…</button>':''}<a class="btn ghost" id="rmail" href="${esc(mailInvite(msg,url))}">Email it</a><button class="btn ghost" data-act="rcopymsg">Copy message and link</button></div>
+ <p class="note">Your invite code is <b>${esc(refCode(m.addr))}</b>. It works on ${N.mode==='live'?'the live commons':'this sandbox'} only.</p>
+ <div class="kv"><div><b>${mine.length}</b>joined with your link</div><div><b>${q}</b>made a first trade</div><div><b>+${earned} h</b>credit earned, of ${REF_MAX}</div><div><b>${lv?['Bronze','Silver','Gold'][lv-1]:'Not yet'}</b>Ambassador badge${nextT?` · ${nextT-q} more for ${['bronze','silver','gold'][lv]}`:''}</div></div></section>`;
+ h+=`<h2 class="msec">People you invited</h2>${mine.length?`<ul class="rlist">${mine.map(x=>`<li>${avatarOf(x.addr,40)}<div><button class="lnk" data-act="person" data-a="${esc(x.addr)}">${esc(x.name)}</button><small>Joined ${esc(when(x.joined))}${x.where?' · '+esc(x.where):''}</small></div><span class="mst ${x.refAt?'mst-active':'mst-asked'}">${x.refAt?'First trade done':'No trade yet'}</span><button class="btn ghost sm" data-act="msg" data-a="${esc(x.addr)}">Message</button></li>`).join('')}</ul>${mine.some(x=>!x.refAt)?'<p class="note">Help them get started: point them to a listing they might like, a <a class="lnk" href="#mentors">mentor</a>, or <a class="lnk" href="#forum/b/intro">Introductions</a> in the forum.</p>':''}`:'<div class="empty">Nobody has joined with your link yet.</div>'}`;
+ if(top.length)h+=`<section class="card"><h2>Top ambassadors</h2><p class="note">Counted by invited members who went on to trade, not by sign-ups.</p><ol class="rtop">${top.map(x=>`<li>${avatarOf(x.addr,32)}<span class="rname"><button class="lnk" data-act="person" data-a="${esc(x.addr)}">${esc(x.name)}</button>${isMe(x.addr)?' <span class="badge">you</span>':''}</span><b>${x.refQ}</b></li>`).join('')}</ol></section>`;
+ return h+rules}
+function wireInvite(){const t=$('#rmsg');if(!t||t.dataset.w)return;t.dataset.w='1';t.addEventListener('input',()=>{store.set('rmsg',t.value);const a=$('#rmail');if(a&&N.me)a.href=mailInvite(t.value,inviteUrl(N.me.addr))})}
+
+// ================= forum =================
+const FBICON={intro:'<circle cx="12" cy="12" r="8.5"/><path d="M8.8 14c1.6 1.7 4.8 1.7 6.4 0M9.5 10h.01M14.5 10h.01"/>',tips:'<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>',value:'<path d="M12 4v16M7 20h10M5 7h14"/><path d="M7 7l-3 6a3 3 0 0 0 6 0zM17 7l-3 6a3 3 0 0 0 6 0z"/>',wanted:'<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',local:'<path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/>',safety:'<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.4"/>',mentoring:'<circle cx="8.5" cy="7.5" r="2.8"/><path d="M3.5 20v-1.5a5 5 0 0 1 10 0V20"/><circle cx="17" cy="10" r="2.2"/><path d="M14.5 20v-.8a3 3 0 0 1 6 0v.8"/>',ideas:'<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="2.5"/>'};
+const fIcon=b=>`<span class="ficon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${FBICON[b]||''}</svg></span>`;
+const FSORT={latest:'Latest',top:'Most helpful',open:'Unanswered',solved:'Answered'};
+const FLINKV=/(^|[\s(])#(market|life|skills|events|auctions|sales|give|funding|volunteer|mentors|value|safety|forum|invite|trades|wallet|people|leaders|guide)\b/g;
+const fInline=s=>String(s).split(/(\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]])/g).map((x,i)=>i%2?`<a href="${esc(x)}" target="_blank" rel="noopener nofollow ugc">${esc(x)}</a>`:esc(x).replace(FLINKV,(m0,pre,v)=>`${pre}<a class="lnk" href="#${v}">#${v}</a>`)).join('');
+const fText=s=>String(s||'').trim().split(/\n{2,}/).map(p=>'<p>'+p.split('\n').map(fInline).join('<br>')+'</p>').join('');
+const fThreads=()=>Object.values(N.view.threads||{});
+const fHelp=P=>Object.keys(P.helpful||{}).length;
+const fScore=T=>fHelp(T)+T.replies.reduce((s,r)=>s+fHelp(r),0);
+const fMatch=(T,q)=>[T.title,T.body,...T.replies.map(r=>r.body)].some(x=>x.toLowerCase().includes(q));
+function fFilter(list,mode){list=list.slice();if(mode==='open')list=list.filter(T=>!T.solved&&!T.replies.length);if(mode==='solved')list=list.filter(T=>T.solved);
+ return mode==='top'?list.sort((a,b)=>fScore(b)-fScore(a)||b.last-a.last):list.sort((a,b)=>b.last-a.last)}
+function fRow(T,board){const n=T.replies.filter(r=>!r.hidden).length,hp=fScore(T);
+ return`<li class="fthr">${avatarOf(T.by,40)}<div class="fmain"><a class="ftitle" href="#forum/t/${esc(T.id)}">${esc(T.title)}</a>${T.solved?' <span class="mst mst-active">Answered</span>':''}<small>${board?`<a class="lnk" href="#forum/b/${T.board}">${esc(FBOARDS[T.board].l)}</a> · `:''}${esc(nameOf(T.by))} · ${esc(when(T.created))}</small></div><div class="fstats"><span><b>${n}</b> repl${n===1?'y':'ies'}</span><span><b>${hp}</b> helpful</span><small>${T.last>T.created?'Latest from '+esc(nameOf(T.lastBy))+' · ':''}${esc(when(T.last))}</small></div></li>`}
+function fHints(t){const B=BRANDS[brandId()],items=[];
+ for(const r of CRULES){if(r.lv==='info'||!r.re.test(t))continue;items.push({lv:r.lv==='block'?'high':'warn',t:r.k==='money'||r.k==='price'?`Trades on ${B.name} never use money or payment apps. Asking about the rule is fine; offering a paid deal is not.`:r.lv==='block'?`${r.l} cannot be offered here. Talking about the rules is fine.`:r.msg})}
+ if((t.match(/\+?\d[\d\s().-]{7,}\d/g)||[]).some(x=>x.replace(/\D/g,'').length>=9)||/[\w.+-]+@[\w-]+\.[a-z]{2,}/i.test(t))items.push({lv:'warn',t:'This looks like a phone number or email address. Posts are public, so share contact details in a private message instead.'});
+ const uq=items.filter((x,i)=>items.findIndex(y=>y.t===x.t)===i);return uq.length?`<ul class="lchk">${uq.map(x=>`<li class="si-${x.lv}">${esc(x.t)}</li>`).join('')}</ul>`:''}
+function viewForum(){const s=subRoute();if(s&&s.k==='t')return viewThread(s.id);if(s&&s.k==='b'&&FBOARDS[s.id])return viewBoard(s.id);
+ const vis=fThreads().filter(T=>!T.hidden);let h=connecting();
+ const replies=vis.reduce((n,T)=>n+T.replies.length,0),people=new Set(vis.flatMap(T=>[T.by,...T.replies.map(r=>r.by)])).size,ans=vis.filter(T=>T.solved).length;
+ h+=`<section class="card fohero"><h2>Talk with other traders</h2><p>Ask questions, share what works and find people near you. Every post is signed on the ledger and public to members. Members report posts that break the guidelines, and three reports hide a post.</p>
+ <div class="kv"><div><b>${vis.length}</b>thread${vis.length===1?'':'s'}</div><div><b>${replies}</b>repl${replies===1?'y':'ies'}</div><div><b>${people}</b>member${people===1?'':'s'} posting</div><div><b>${ans}</b>answered</div></div></section>
+ <div class="fotools"><label class="fsearch"><span class="sr">Search the forum</span><input id="fq" type="search" placeholder="Search the forum" value="${esc(UI.fq)}"></label><button class="btn" data-act="fnew">Start a thread</button></div>
+ <div id="fres">${forumHome()}</div>`;
+ return h}
+function forumHome(){const all=fThreads().filter(T=>!T.hidden),q=UI.fq.trim().toLowerCase(),m=meM();
+ if(q){const r=fFilter(all.filter(T=>fMatch(T,q)),'latest');return`<h2 class="msec">${r.length} result${r.length===1?'':'s'} for “${esc(UI.fq.trim())}”</h2>${r.length?`<ul class="flist">${r.map(T=>fRow(T,true)).join('')}</ul>`:'<div class="empty">No threads match. Try other words, or start a thread.</div>'}`}
+ let h=`<div class="fboards">${Object.entries(FBOARDS).map(([k,b])=>{const L=all.filter(T=>T.board===k).sort((x,y)=>y.last-x.last),n=L.reduce((s,T)=>s+T.replies.length,0);return`<a class="card fboard" href="#forum/b/${k}">${fIcon(k)}<span><b>${esc(b.l)}</b><small>${esc(b.d)}</small><span class="note">${L.length} thread${L.length===1?'':'s'} · ${n} repl${n===1?'y':'ies'}${L[0]?' · latest '+esc(when(L[0].last)):''}</span></span></a>`}).join('')}</div>`;
+ const latest=fFilter(all,'latest').slice(0,8);
+ h+=`<h2 class="msec">Latest threads</h2>${latest.length?`<ul class="flist">${latest.map(T=>fRow(T,true)).join('')}</ul>`:'<div class="empty">No threads yet. Start the first one.</div>'}`;
+ if(m){const mine=all.filter(T=>T.by===m.addr||T.replies.some(r=>r.by===m.addr));if(mine.length)h+=`<h2 class="msec">Threads you are in</h2><ul class="flist">${fFilter(mine,'latest').slice(0,6).map(T=>fRow(T,true)).join('')}</ul>`}
+ return h}
+function viewBoard(b){const B=FBOARDS[b],all=fThreads().filter(T=>T.board===b),vis=all.filter(T=>!T.hidden),hid=all.length-vis.length,mode=FSORT[UI.fsort]?UI.fsort:'latest';let h=connecting();
+ h+=`<nav class="crumb" aria-label="Breadcrumb"><a class="lnk" href="#forum">Forum</a> <span aria-hidden="true">›</span> ${esc(B.l)}</nav>
+ <section class="card fbhead">${fIcon(b)}<div><h2>${esc(B.l)}</h2><p>${esc(B.d)}</p></div><button class="btn" data-act="fnew" data-board="${b}">Start a thread</button></section>
+ <div class="fsorts" role="group" aria-label="Sort threads">${Object.entries(FSORT).map(([k,l])=>`<button class="btn ${k===mode?'':'ghost '}sm" data-act="fsort" data-s="${k}" aria-pressed="${k===mode}">${l}</button>`).join('')}</div>`;
+ const list=fFilter(vis,mode);
+ h+=list.length?`<ul class="flist">${list.map(T=>fRow(T,false)).join('')}</ul>`:`<div class="empty">${mode==='latest'?'No threads here yet. Start the first one.':'No threads match this filter.'}</div>`;
+ if(hid)h+=`<p class="note">${hid} thread${hid>1?'s are':' is'} hidden after reports from members.</p>`;
+ return h}
+function fPost(T,P,op){const me=N.me&&N.me.addr,m=meM(),R=rep(P.by),hp=fHelp(P),mine=P.by===me,voted=!!(me&&P.helpful[me]),sol=!op&&T.solved===P.id,id=esc(T.id),rid=op?'':esc(P.id),L=op&&T.listing&&N.view.listings[T.listing];
+ const body=P.hidden?`<details class="fhid"><summary>Hidden after reports from members. Show anyway</summary>${fText(P.body)}</details>`:fText(P.body);
+ let acts='';
+ if(m&&!mine&&!P.hidden)acts+=`<button class="btn ${voted?'sea':'ghost'} sm" data-act="fvote" data-t="${id}" data-r="${rid}" ${voted?'':'data-on="1"'} aria-pressed="${voted}">${voted?'Helpful ✓':'Helpful'}${hp?' · '+hp:''}</button>`;
+ else if(hp)acts+=`<span class="note">${hp} found this helpful</span>`;
+ if(!op&&m&&T.by===me&&!mine&&!P.hidden&&!T.hidden)acts+=sol?`<button class="btn ghost sm" data-act="fsolve" data-t="${id}">Unmark answer</button>`:`<button class="btn ghost sm" data-act="fsolve" data-t="${id}" data-r="${rid}">Mark as the answer</button>`;
+ if(m&&!mine&&!P.flags[me])acts+=`<button class="btn ghost sm" data-act="fflag" data-t="${id}" data-r="${rid}">Report</button>`;
+ if(op)acts+=`<button class="btn ghost sm" data-act="copylink" data-u="${esc(location.origin+location.pathname+'#forum/t/'+T.id)}">Copy link</button>`;
+ return`<div class="fpost${op?' fop':''}${sol?' fsol':''}">${avatarOf(P.by,op?48:40)}<div class="fbody"><div class="fwho"><button class="lnk" data-act="person" data-a="${esc(P.by)}">${esc(nameOf(P.by))}</button>${T.by===P.by&&!op?' <span class="badge">started the thread</span>':''}${sol?' <span class="mst mst-active">Answer</span>':''}<small>${esc(R.tier)} · reputation ${R.score} · ${esc(when(op?T.created:P.at))}</small></div>${body}
+ ${L?`<button type="button" class="flisting" data-act="detail" data-id="${esc(L.id)}"><span class="vtag">Attached listing</span><b>${esc(L.title)}</b><small>${esc(nameOf(L.owner))} · ${esc(fmt(L.hours))} h${SECTORS[L.sector]?' · '+esc(SECTORS[L.sector].l):''}${L.active?'':' · no longer open'}</small></button>`:''}${acts?`<div class="acts">${acts}</div>`:''}</div></div>`}
+function viewThread(id){const V=N.view,T=(V.threads||{})[id],m=meM();let h=connecting();
+ if(!T)return h+`<div class="empty">${N.loading?'Looking for this thread on the ledger…':'This thread is not on this ledger.'} <a class="lnk" href="#forum">Back to the forum</a></div>`;
+ const B=FBOARDS[T.board],n=T.replies.length;
+ h+=`<nav class="crumb" aria-label="Breadcrumb"><a class="lnk" href="#forum">Forum</a> <span aria-hidden="true">›</span> <a class="lnk" href="#forum/b/${T.board}">${esc(B.l)}</a></nav>
+ <article class="fthread"><header class="fth"><h2>${esc(T.title)}</h2><p class="note">${n} repl${n===1?'y':'ies'} · started ${esc(when(T.created))}${T.solved?' · <span class="mst mst-active">Answered</span>':''}</p></header>
+ ${T.hidden?'<p class="note">This thread is hidden after reports from members.</p>':''}${fPost(T,T,true)}
+ ${n?`<h3 class="msec">${n} repl${n===1?'y':'ies'}</h3><ol class="freplies">${T.replies.map(R=>`<li id="p-${esc(R.id)}">${fPost(T,R,false)}</li>`).join('')}</ol>`:'<p class="note">No replies yet.</p>'}
+ ${T.hidden?'':m?`<form id="freply" class="card freply"><label class="f">Your reply<textarea name="body" maxlength="2000" rows="4" placeholder="Be kind and specific. Posts are public, so keep addresses and phone numbers out.">${esc(UI.fdraft[T.id]||'')}</textarea></label><div id="fchk" aria-live="polite">${fHints(UI.fdraft[T.id]||'')}</div><div class="acts"><button class="btn">Post reply</button></div></form>`:`<div class="empty">Join to reply. <button class="lnk" data-act="join">Join the commons</button></div>`}
+ </article>`;
+ return h}
+function wireForum(){const q=$('#fq');if(q&&!q.dataset.w){q.dataset.w='1';q.addEventListener('input',()=>{UI.fq=q.value;const r=$('#fres');if(r)r.innerHTML=forumHome()})}
+ const f=$('#freply');if(!f||f.dataset.w)return;f.dataset.w='1';const ta=f.elements.body,id=subRoute().id;
+ ta.addEventListener('input',()=>{UI.fdraft[id]=ta.value;$('#fchk').innerHTML=fHints(ta.value)});
+ f.addEventListener('submit',async e=>{e.preventDefault();const body=ta.value.trim();if(body.length<2){toast('Write a little more first','err');return}const btn=f.querySelector('button');btn.disabled=true;
+  try{const tx=await act('FREPLY',{thread:id,body});if(tx){delete UI.fdraft[id];toast('Reply posted');render();requestAnimationFrame(()=>{const el=document.getElementById('p-'+tx.id);if(el)el.scrollIntoView({block:'center'})})}}finally{if(btn.isConnected)btn.disabled=false}})}
+function fpostDlg(board){if(!meM()){joinDlg();return}const me=N.me.addr,b0=FBOARDS[board]?board:'intro',mineL=Object.values(N.view.listings).filter(L=>L.owner===me&&L.active&&!L.hidden);
+ openDlg(`<h2>Start a thread</h2>
+ <label class="f">Board<select name="board">${Object.entries(FBOARDS).map(([k,b])=>`<option value="${k}" ${k===b0?'selected':''}>${esc(b.l)}</option>`).join('')}</select></label>
+ <p class="note" id="fbdesc">${esc(FBOARDS[b0].d)}</p>
+ <label class="f">Title<input name="title" maxlength="100" placeholder="A clear question or topic"></label>
+ <label class="f">Post<textarea name="body" maxlength="4000" rows="7"></textarea></label>
+ ${mineL.length?`<label class="f">Attach one of your listings <small>optional</small><select name="listing"><option value="">None</option>${mineL.map(L=>`<option value="${esc(L.id)}">${esc(L.title)}</option>`).join('')}</select></label>`:''}
+ <div id="fchk" aria-live="polite"></div>
+ <p class="note">Posts are signed, public to members and permanent. Keep addresses, phone numbers and payment details out.</p>`,
+ async fd=>{const d={board:fv(fd,'board'),title:fv(fd,'title'),body:fv(fd,'body')},l=fv(fd,'listing');if(l)d.listing=l;
+  if(d.title.length<5)throw new Error('The title needs at least 5 characters');if(d.body.length<10)throw new Error('Write at least 10 characters');
+  const tx=await act('FPOST',d);if(!tx)return false;toast('Thread started');setTimeout(()=>{location.hash='#forum/t/'+tx.id},0)},
+ f=>{const E=f.elements;$('#fbdesc').textContent=FBOARDS[E.board.value].d;$('#fchk').innerHTML=fHints(E.title.value+'\n'+E.body.value)},'Post thread')}
+function fflagDlg(t,r){openDlg(`<h2>Report this post</h2><p class="note">Reports are signed on the ledger. When three members report a post it is hidden for everyone.</p><div class="chk">${Object.entries(FREASONS).map(([k,l],i)=>radio('reason',k,esc(l),!i)).join('')}</div>`,
+ async fd=>{const tx=await act('FFLAG',{thread:t,reply:r||null,reason:fv(fd,'reason')});if(!tx)return false;toast('Report recorded')},null,'Report')}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
@@ -2545,7 +2733,7 @@ function viewInbox(){const m=meM();if(!m)return connecting()+'<div class="empty"
 const AL={mark:Date.now(),pushed:new Set(),desktop:null,install:'unavailable',deskPerm:'unavailable',on:store.get('alerts',true)};
 const seenKey=()=>'seen.'+N.mode+'.'+(N.me?N.me.addr:'');
 const ago=ts=>{const s=Math.max(0,(Date.now()-ts)/1000);return s<60?'now':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d'};
-function goFor(t){if(/^M(ENTOR|ASK|REPLY|CHECK|END)$/.test(t.type))return'mentors';if(t.type==='VLOG'||t.type==='VCHECK')return'volunteer';if(/^C(OMPANY|EDIT|JOIN|ADMIT|LEAVE|ADMIN|REMOVE)$/.test(t.type))return'volunteer/co/'+(t.type==='COMPANY'?t.id:(t.data||{}).company);if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(t.type==='GIVE'||t.type==='GRANT')return'funding/r/'+t.id;if(t.type==='IMPACT')return'funding/c/'+(t.data||{}).cause;if(t.type==='ENDORSE')return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
+function goFor(t){if(/^F(POST|REPLY|VOTE|FLAG|SOLVE)$/.test(t.type))return'forum/t/'+(t.type==='FPOST'?t.id:(t.data||{}).thread);if(t.type==='JOIN'&&(t.data||{}).ref)return'invite';if(/^M(ENTOR|ASK|REPLY|CHECK|END)$/.test(t.type))return'mentors';if(t.type==='VLOG'||t.type==='VCHECK')return'volunteer';if(/^C(OMPANY|EDIT|JOIN|ADMIT|LEAVE|ADMIN|REMOVE)$/.test(t.type))return'volunteer/co/'+(t.type==='COMPANY'?t.id:(t.data||{}).company);if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(t.type==='GIVE'||t.type==='GRANT')return'funding/r/'+t.id;if(t.type==='IMPACT')return'funding/c/'+(t.data||{}).cause;if(t.type==='ENDORSE')return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
 function notifs(){const me=N.me&&N.me.addr,V=N.view;if(!me||!V.members[me])return[];const out=[],now=Date.now();let n=0;
  const scan=t=>{if(t.from===me)return;const d=t.data||{};
   if(involves(t,me)){out.push({id:t.id,ts:t.ts,text:nameOf(t.from)+' '+describeTx(t),go:goFor(t)});return}
@@ -2676,7 +2864,7 @@ function reps(V){if(reps.v===V)return reps.r;const r={},M=V.members;
    {k:'exp',label:'Experience',v:REPW.exp*Math.min(1,Math.log(1+m.done)/Math.log(21)),max:REPW.exp,note:`${m.done} completed trade${m.done===1?'':'s'}`},
    {k:'vouch',label:'Vouches',v:REPW.vouch*Math.min(m.vouches,5)/5,max:REPW.vouch,note:`${m.vouches} member${m.vouches===1?'':'s'} vouched`},
    {k:'rel',label:'Reliability',v:REPW.rel*(x.good+1)/(x.good+x.bad+1),max:REPW.rel,note:x.bad?`${fmt(x.bad)} broken or lost trade${x.bad===1?'':'s'}`:'No broken trades'},
-   {k:'comm',label:'Community',v:Math.min(REPW.comm,2*m.jury+m.donated+0.5*m.knowledge+1.5*x.hosted+0.5*x.attended+3*(m.graduates||0)),max:REPW.comm,note:`${m.jury} jury vote${m.jury===1?'':'s'} · ${fmt(m.donated)} h donated · ${fmt(m.knowledge)} h taught${x.hosted?' · '+x.hosted+' event'+(x.hosted>1?'s':'')+' hosted':''}${x.attended?' · '+x.attended+' attended':''}${m.graduates?' · '+m.graduates+' mentee'+(m.graduates>1?'s':'')+' graduated':''}`}];
+   {k:'comm',label:'Community',v:Math.min(REPW.comm,2*m.jury+m.donated+0.5*m.knowledge+1.5*x.hosted+0.5*x.attended+3*(m.graduates||0)+Math.min(10,2*(m.solved||0))+Math.min(5,0.25*(m.helpful||0))),max:REPW.comm,note:`${m.jury} jury vote${m.jury===1?'':'s'} · ${fmt(m.donated)} h donated · ${fmt(m.knowledge)} h taught${x.hosted?' · '+x.hosted+' event'+(x.hosted>1?'s':'')+' hosted':''}${x.attended?' · '+x.attended+' attended':''}${m.graduates?' · '+m.graduates+' mentee'+(m.graduates>1?'s':'')+' graduated':''}${m.solved?' · '+m.solved+' forum answer'+(m.solved>1?'s':''):''}`}];
   const score=Math.max(0,Math.min(100,Math.round(parts.reduce((s,p)=>s+p.v,0)-x.pen)));
   const tier=!m.done?'New member':score>=85?'Outstanding':score>=70?'Trusted':score>=55?'Reliable':'Building';
   Object.assign(x,{score,tier,parts,n,mean,hist:m.hist||[0,0,0,0,0]})}
@@ -2714,17 +2902,18 @@ function flagRevDlg(id){openDlg(`<h2>Report this review</h2><p class="note">When
 const isApp=()=>'app' in document.documentElement.dataset;
 function applyLayout(){const r=document.documentElement,small=matchMedia('(max-width: 720px)').matches,l=UI.layout;
  if(l==='site'||(l==='auto'&&!small))delete r.dataset.app;else r.dataset.app=small?'phone':'wide'}
-const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',volunteer:'Volunteer hours',mentors:'Mentorship',value:'Value check',safety:'Trust and safety',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
+const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',volunteer:'Volunteer hours',mentors:'Mentorship',value:'Value check',safety:'Trust and safety',forum:'Forum',invite:'Invite friends',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
 function appHead(v){return`<div class="apphead"><h2 class="vt">${v==='funding'&&(subRoute()||{}).k==='c'?'Impact report':v==='volunteer'&&(subRoute()||{}).k==='co'?'Team report':TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard'],['mentors','Mentors'],['value','Value check'],['safety','Safety']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
 function setN(v,n){const e=document.querySelector('#appbar [data-v='+v+'] .n');if(e){e.textContent=n>99?'99+':String(n);e.hidden=!n}}
-const SICON={mentors:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="7.5" r="2.8"/><path d="M3.5 20v-1.5a5 5 0 0 1 10 0V20"/><circle cx="17" cy="10" r="2.2"/><path d="M14.5 20v-.8a3 3 0 0 1 6 0v.8"/></svg>',
+const SICON={forum:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5h12v8.5H8l-4.5 3.5z"/><path d="M15.5 8.5h5v8.5l-3-2.2h-6.5V13"/></svg>',
+ invite:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19.5v-1a5.5 5.5 0 0 1 11 0v1M18.5 8v6M15.5 11h6"/></svg>',mentors:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="7.5" r="2.8"/><path d="M3.5 20v-1.5a5 5 0 0 1 10 0V20"/><circle cx="17" cy="10" r="2.2"/><path d="M14.5 20v-.8a3 3 0 0 1 6 0v.8"/></svg>',
  value:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M7 20h10M5 7h14"/><path d="M7 7l-3 6a3 3 0 0 0 6 0zM17 7l-3 6a3 3 0 0 0 6 0z"/></svg>',
  safety:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.4" stroke-linecap="round"/></svg>',volunteer:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/><path d="M4 20.5l3-3"/></svg>',funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  wallet:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h16v12H3zM3 7l12-3v3M15 13h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
  ledger:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.5h4v5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  guide:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'};
 function moreDlg(){const v=route(),ids=idList();
- const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['volunteer','Volunteer hours',SICON.volunteer],['mentors','Mentorship',SICON.mentors],['value','Value check',SICON.value],['safety','Trust and safety',SICON.safety],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
+ const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['volunteer','Volunteer hours',SICON.volunteer],['mentors','Mentorship',SICON.mentors],['value','Value check',SICON.value],['safety','Trust and safety',SICON.safety],['forum','Forum',SICON.forum],['invite','Invite friends',SICON.invite],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
  openDlg(`<h2>More</h2><div class="sheetgrid">${sec.map(([k,l,i])=>`<button type="button" class="sheetbtn" data-act="go" data-go="${k}" ${v===k?'aria-current="page"':''}>${i}<span>${l}</span></button>`).join('')}</div>
  <h3>Acting as</h3><div class="sheetlist">${ids.map(k=>{const mm=N.view.members[k.addr];return`<button type="button" class="sheetrow" data-act="setme" data-a="${esc(k.addr)}" aria-pressed="${isMe(k.addr)}"><b>${esc(mm?mm.name:(k.label||'Unnamed')+' (not joined)')}</b><small>${mm?esc(sfmt(mm.bal))+' h · reputation '+rep(k.addr).score+' · '+esc(rep(k.addr).tier):'Not joined yet'}${N.demo.includes(k)?' · demo':''}</small></button>`}).join('')}<button type="button" class="sheetrow" data-act="sheetnew"><b>+ New identity</b><small>Make another key in this browser</small></button></div>
  <h3>Ledger</h3><div class="pills">${[['live','Live commons'],['sandbox','Sandbox']].map(([k,l])=>`<button type="button" data-act="sheetmode" data-m="${k}" aria-pressed="${N.mode===k}">${l}</button>`).join('')}</div>
@@ -2977,11 +3166,13 @@ const BADGES=[
  {k:'regular',name:'Regular',m:'attended',t:[1,5,20],what:'events checked in at',i:BI('M4 8h16v2.8a2 2 0 0 0 0 4V18H4v-3.2a2 2 0 0 0 0-4zM14 8v10')},
  {k:'vouched',name:'Vouched',m:'vouches',t:[2,5,10],what:'vouches from other members',i:'<circle cx="9" cy="8.5" r="3"/>'+BI('M3.5 19c0-3.2 2.5-5.3 5.5-5.3s5.5 2.1 5.5 5.3M15.5 6a2.7 2.7 0 0 1 0 5.2M17 13.9c2 .6 3.5 2.4 3.5 5.1')},
  {k:'mentor',name:'Mentor',m:'grads',t:[1,3,10],what:'newcomers mentored to graduation',i:'<circle cx="8.5" cy="7.5" r="2.6"/>'+BI('M4 19.5v-1.8a4.5 4.5 0 0 1 9 0v1.8')+BI('M15 13.5l3-3 3 3M18 10.5v8')},
+ {k:'helper',name:'Helper',m:'answers',t:[1,5,20],what:'forum replies picked as the answer',i:BI('M4.5 5h15v10.5H9.5L5 19.5V15.5H4.5z')+BI('M9 10.3l2.1 2.1 4-4')},
+ {k:'ambassador',name:'Ambassador',m:'refs',t:[1,5,15],what:'invited members who made a first trade',i:'<circle cx="9" cy="8" r="3"/>'+BI('M3.5 19.5v-1a5.5 5.5 0 0 1 11 0v1')+BI('M18.5 8v6M15.5 11h6')},
  {k:'champ',name:'Monthly champion',m:'champ',t:[1,3,12],what:'months finished at number 1 on a leaderboard',i:BI('M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4')},
  {k:'podium',name:'Podium',m:'podium',t:[1,5,20],what:'months finished in the top 3 of a leaderboard',i:BI('M3.5 20v-6.5h5.5V20M9 20V9h6v11M15 20v-4.5h5.5V20M12 5.5v.1')},
  {k:'founder',name:'Founding member',m:'founder',t:[1],what:`one of the first ${FOUNDERS} members of this commons`,i:BI('M12 20v-8M12 12c0-4-3-6.5-7-6.5 0 4 3 6.5 7 6.5zM12 12c0-3.3 2.4-5.5 6.5-5.5 0 3.3-2.4 5.5-6.5 5.5')}];
 const BADGE_BY=Object.fromEntries(BADGES.map(b=>[b.k,b]));
-const BCATS=[['Trading',['trader','giver','teacher','connector','globe','architect','swapper','circle','star','steady']],['Volunteering',['volunteer','neighbour','teamplayer','verifier']],['Giving and community',['generous','mentor','juror','host','regular','vouched']],['Seasons',['champ','podium','founder']]];
+const BCATS=[['Trading',['trader','giver','teacher','connector','globe','architect','swapper','circle','star','steady']],['Volunteering',['volunteer','neighbour','teamplayer','verifier']],['Giving and community',['generous','mentor','helper','ambassador','juror','host','regular','vouched']],['Seasons',['champ','podium','founder']]];
 const tierLabel=(b,t)=>b.t.length>1?TIERN[t-1]:'Special';
 const badgeLine=(b,t)=>b.t.length>1?`${fmt(b.t[t-1])} ${b.what}`:b.what;
 const ladder=b=>b.t.length>1?b.t.map((n,i)=>`${TIERN[i]} ${fmt(n)}`).join(' · ')+' '+b.what:cap1(b.what);
@@ -3004,6 +3195,8 @@ function lbActs(V){if(lbActs.v===V)return lbActs.r;
  for(const Ev of Object.values(V.events||{})){const cs=Object.entries(Ev.checkins||{});if(!cs.length)continue;
   E.push({a:Ev.host,ts:Math.min(...cs.map(c=>c[1])),k:'host'});cs.forEach(([x,t])=>E.push({a:x,ts:t,k:'attend'}))}
  for(const r of Object.values(V.reviews||{})){E.push({a:r.by,ts:r.ts,k:'review'});if(r.stars===5)E.push({a:r.about,ts:r.ts,k:'five'})}
+ for(const x of Object.values(M))if(x.ref&&x.refAt&&M[x.ref])E.push({a:x.ref,ts:x.refAt,k:'ref'});
+ for(const T of Object.values(V.threads||{}))if(T.solved&&!T.hidden){const R=T.replies.find(r=>r.id===T.solved);if(R&&M[R.by])E.push({a:R.by,ts:T.solvedAt,k:'ans'})}
  for(const X of Object.values(V.mentorships||{}))if(X.status==='graduated'&&M[X.mentor])E.push({a:X.mentor,ts:X.ended,k:'grad'});
  for(const L of Object.values(V.vlogs||{})){if(L.status!=='verified')continue;const ts=L.checked||L.ts;E.push({a:L.by,ts,k:'vol',h:L.hours,c:L.cause,co:L.company,by:L.checker});if(L.checker)E.push({a:L.checker,ts,k:'vcheck'})}
  for(const m of Object.values(M)){for(const[x,t]of Object.entries(m.vouchedBy||{}))E.push({a:m.addr,ts:t,k:'vouch'});if(m.n<=FOUNDERS)E.push({a:m.addr,ts:m.joined,k:'founder'})}
@@ -3040,14 +3233,14 @@ function bval(b,s){const v=s[b.m];return v instanceof Set?v.size:v||0}
 function lbBadges(V){const S=lbSeasons(V);if(lbBadges.v===V&&lbBadges.s===S)return lbBadges.r;
  const A=lbActs(V),M=V.members,st={},earned={},recent=[];
  const ev=A.E.concat(S.ev).sort((x,y)=>x.ts-y.ts);
- const get=a=>st[a]||(st[a]={trades:0,given:0,taught:0,partners:new Set(),countries:new Set(),areas:new Set(),swaps:0,groups:0,five:0,streak:0,best:0,giving:0,vhours:0,vcauses:new Set(),vteam:0,vchecks:0,grads:0,jury:0,hosted:0,attended:0,vouches:0,champ:0,podium:0,founder:0});
+ const get=a=>st[a]||(st[a]={trades:0,given:0,taught:0,partners:new Set(),countries:new Set(),areas:new Set(),swaps:0,groups:0,five:0,streak:0,best:0,giving:0,vhours:0,vcauses:new Set(),vteam:0,vchecks:0,grads:0,refs:0,answers:0,jury:0,hosted:0,attended:0,vouches:0,champ:0,podium:0,founder:0});
  for(const e of ev){if(!M[e.a])continue;const s=get(e.a);
   switch(e.k){
    case'trade':s.trades++;s.given+=e.h;s.taught+=e.kh;e.ps.forEach(p=>{s.partners.add(p);const c=M[p]&&M[p].country;if(c)s.countries.add(c)});e.ar.forEach(x=>s.areas.add(x));if(e.sw)s.swaps++;if(e.g)s.groups++;s.streak=e.bad?0:s.streak+1;s.best=Math.max(s.best,s.streak);break;
    case'leg':s.given+=e.h;s.taught+=e.kh;break;
    case'bad':s.streak=0;break;
    case'gift':s.giving+=e.h;break;
-   case'vol':s.vhours+=e.h;s.vcauses.add(e.c);if(e.co)s.vteam+=e.h;break;case'vcheck':s.vchecks++;break;case'grad':s.grads++;break;
+   case'vol':s.vhours+=e.h;s.vcauses.add(e.c);if(e.co)s.vteam+=e.h;break;case'vcheck':s.vchecks++;break;case'grad':s.grads++;break;case'ref':s.refs++;break;case'ans':s.answers++;break;
    case'jury':s.jury++;break;case'host':s.hosted++;break;case'attend':s.attended++;break;case'five':s.five++;break;case'vouch':s.vouches++;break;
    case'champ':s.champ++;break;case'podium':s.podium++;break;case'founder':s.founder=1;break;
    default:continue}
@@ -3139,7 +3332,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb11.blocks','sb11.pool','sb11.msgs','demo11','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb12.blocks','sb12.pool','sb12.msgs','demo12','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -3153,6 +3346,11 @@ const ACT={
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
  receipt:d=>receiptDlg(d.id),impact:d=>impactUpDlg(d.id),print:()=>window.print(),copylink:async(d,el)=>{await copyText(d.u,'Link');if(el&&el.isConnected){const t=el.textContent;el.textContent='Link copied';setTimeout(()=>{if(el.isConnected)el.textContent=t},1600)}},stmt:()=>stmtDlg(),csvme:()=>csvMine(),csvcause:d=>csvCause(d.id),
  vlog:d=>vlogDlg(d.cause,d.co),vcheck:d=>vcheckAct(d.id,d.ok==='1'),newcompany:()=>companyDlg(),cedit:d=>companyDlg(d.id),cjoin:d=>cjoinDlg(d.id),cadmit:d=>teamAct(d.ok==='1'?'admit':'decline',d.id,d.a),cadmin:d=>teamAct('admin',d.id,d.a),cremove:d=>teamAct('remove',d.id,d.a),cleave:d=>teamAct('leave',d.id),vrecord:()=>vrecordDlg(),csvvol:()=>csvVolMine(),csvco:d=>csvCompany(d.id),csvcvol:d=>csvCauseVol(d.id),
+ fnew:d=>fpostDlg(d.board),fsort:d=>{UI.fsort=d.s;render()},fflag:d=>fflagDlg(d.t,d.r),
+ fvote:d=>act('FVOTE',{thread:d.t,reply:d.r||null,on:!!d.on}).then(t=>{if(t)toast(d.on?'Marked helpful':'Helpful mark removed')}),
+ fsolve:d=>act('FSOLVE',{thread:d.t,reply:d.r||null}).then(t=>{if(t)toast(d.r?'Marked as the answer':'Answer unmarked')}),
+ rshare:()=>{const m=meM();if(m&&navigator.share)navigator.share({title:'Join me on '+BRANDS[brandId()].name,text:inviteMsg(),url:inviteUrl(m.addr)}).catch(()=>{})},
+ rcopymsg:()=>{const m=meM();if(m)copyText(inviteMsg()+'\n\n'+inviteUrl(m.addr),'Invite')},
  mentoron:()=>mentorOnDlg(),mentoroff:()=>confirmDlg('Stop taking newcomers?','Your current mentorships carry on. You will not get new requests until you start again.','Stop',()=>act('MENTOR',{on:false}).then(t=>{if(t)toast('You are no longer taking newcomers');return t?undefined:false})),
  mask:d=>maskDlg(d.a,d.area),mreply:d=>mreplyDlg(d.id,!!d.ok),mcheck:d=>mcheckDlg(d.id),mgrad:d=>mendDlg(d.id,true),mend:d=>mendDlg(d.id,false),csvrecord:()=>csvRecord(),
  vfrom:d=>{const L=N.view.listings[d.id];if(!L)return;Object.assign(UI.vq,{id:L.id,sector:L.sector,unit:L.unit||'each',q:L.title,hours:L.hours,work:L.hours,skill:'',price:''});if(dlg.open)dlg.close();location.hash='#value'},
@@ -3207,7 +3405,7 @@ let prePrint=null;
 window.addEventListener('beforeprint',()=>{const r=document.documentElement;prePrint={mode:r.dataset.mode||null};r.dataset.mode='light'});
 window.addEventListener('afterprint',()=>{if(!prePrint)return;const r=document.documentElement;if(prePrint.mode)r.dataset.mode=prePrint.mode;else delete r.dataset.mode;prePrint=null});
 window.addEventListener('hashchange',e=>{render();const nav=document.querySelector('nav.tabs'),s=subRoute();
- if((s&&(s.k==='c'||s.k==='co'))||/#(funding\/c|volunteer\/co)\//.test(e.oldURL||''))window.scrollTo({top:Math.max(0,document.querySelector('main').offsetTop-nav.offsetHeight)});
+ if((s&&['c','co','t','b'].includes(s.k))||/#(funding\/c|volunteer\/co|forum\/[tb])\//.test(e.oldURL||''))window.scrollTo({top:Math.max(0,document.querySelector('main').offsetTop-nav.offsetHeight)});
  else window.scrollTo({top:Math.min(window.scrollY,nav.offsetTop)})});
 setInterval(()=>{const v=route(),a=document.activeElement;if(!dlg.open&&['auctions','sales','funding'].includes(v)&&!(a&&a.matches&&a.matches('input,textarea,select')))render()},10000);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>NET.api&&NET.api.refreshColors());
