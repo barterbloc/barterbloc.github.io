@@ -621,3 +621,27 @@ a.btn{display:inline-flex;align-items:center;justify-content:center;text-decorat
  .fscroll{overflow:visible}.ftab{font-size:11.5px}
  main .wrap{max-width:none;padding:0}
 }
+/* volunteer hours and company teams */
+.vlist{list-style:none;margin:10px 0 0;padding:0}
+.vrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:center;border-top:1px solid var(--line);padding:9px 2px;font-size:14px}
+.vrow b{font-weight:600}.vrow small{display:block;color:var(--mut);font-size:12.5px;line-height:1.4}
+.vrow.declined b{text-decoration:line-through;text-decoration-color:var(--mut)}.vrow.declined .fmh{color:var(--mut)}
+.vst{display:flex;flex-direction:column;align-items:flex-end;gap:6px}.vbtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.vb{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:1px 9px;white-space:nowrap}
+.vb.ok{color:var(--p-knowledge);background:color-mix(in srgb,var(--p-knowledge) 13%,transparent)}
+.vb.no{color:var(--dispute);background:color-mix(in srgb,var(--dispute) 12%,transparent)}
+.vb.wait{color:var(--mut);background:var(--soft)}
+.vtodo{margin-bottom:20px;box-shadow:inset 4px 0 0 var(--p-gift)}.vtodo h2,.vmine h2,.ivol h2{margin:0}
+.vmine,.ivol{margin-bottom:20px}.ivol h3,.cotm h3{font-size:15px;margin:16px 0 2px}
+.ichart .vseg{stroke:var(--card);stroke-width:1}.ichart .vseg:hover{opacity:.85}
+.cogrid{margin:12px 0 20px}.cocard{display:flex;flex-direction:column;gap:8px}.cocard h3{margin:0}.cocard .acts{margin-top:auto}
+.cohead{display:flex;gap:12px;align-items:center}.cohead .note{margin:2px 0 0}
+.coav{flex:none;width:40px;height:40px;border-radius:10px;display:inline-grid;place-items:center;background:var(--ink);color:var(--card);font:700 15px var(--fh);letter-spacing:.02em}
+.coav.sm{width:26px;height:26px;border-radius:7px;font-size:11px}
+.cobar{display:block;height:8px;background:var(--soft);border-radius:4px;overflow:hidden}.cobar s{display:block;height:100%;background:var(--p-gift);border-radius:0 4px 4px 0;min-width:3px}
+.cobar.big{height:12px;border-radius:6px;max-width:560px}
+.cogoal p{margin:10px 0 6px}.cogoal b{font-family:var(--fh);font-size:22px}
+.cotm .ftab button.lnk{font-size:13px}
+.ibars.vstk li{grid-template-columns:minmax(0,1fr) auto}.ibars.vstk li>i{grid-column:1/-1;grid-row:2}.ibars.vstk small{grid-row:3}
+@media (max-width:520px){.vrow{grid-template-columns:auto minmax(0,1fr)}.vst{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap}}
+@media print{.vb,.cobar,.coav,.vtodo{print-color-adjust:exact;-webkit-print-color-adjust:exact}.vbtns{display:none}}

@@ -112,7 +112,7 @@ async function verifyTx(tx){
 }
 
 // ================= the rules every node enforces =================
-const emptyState=()=>({members:{},listings:{},trades:{},causes:{},sales:{},reviews:{},groups:{},events:{},flows:[],txIndex:{},order:0,stats:{hours:0,swaps:0,kudos:0,knowledge:0,trades:0,disputes:0,resolved:0,donated:0,granted:0,bids:0,auctions:0,groups:0,events:0,checkins:0}});
+const emptyState=()=>({members:{},listings:{},trades:{},causes:{},sales:{},reviews:{},groups:{},events:{},vlogs:{},companies:{},flows:[],txIndex:{},order:0,stats:{hours:0,swaps:0,kudos:0,knowledge:0,trades:0,disputes:0,resolved:0,donated:0,granted:0,bids:0,auctions:0,groups:0,events:0,checkins:0,vhours:0}});
 const str=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.length<=max;
 const opt=(v,max)=>v==null||str(v,0,max);
 const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
@@ -295,6 +295,45 @@ function applyTx(S,tx,conf,now){
   if(!str(d.text,10,400))fail('Describe the impact in 10–400 characters');
   if(d.people!=null&&!(Number.isInteger(d.people)&&d.people>=0&&d.people<=100000))fail('People reached must be a whole number up to 100,000');
   (C.updates=C.updates||[]).push({id:tx.id,text:d.text.trim(),people:d.people==null?null:d.people,ts:now});break}
+ case 'VLOG':{const C=S.causes[d.cause];if(!C)fail('Cause not found');if(!C.active)fail('That cause is closed');
+  if(!hrs(d.hours)||d.hours<0.25||d.hours>12)fail('Log 0.25–12 hours in quarter-hour steps');
+  if(!str(d.task,3,140))fail('Say what you did in 3–140 characters');
+  if(typeof d.day!=='number'||!Number.isFinite(d.day)||d.day>now+36*3600e3||d.day<now-366*864e5)fail('Pick a day in the past year, not in the future');
+  if(d.company!=null){const co=S.companies[d.company];if(!co||!co.members[a])fail('You are not on that company team')}
+  const same=Object.values(S.vlogs).filter(x=>x.by===a&&x.status!=='declined'&&Math.abs(x.day-d.day)<432e5).reduce((s,x)=>s+x.hours,0);
+  if(same+d.hours>16+1e-9)fail('That would be more than 16 volunteer hours on one day');
+  S.vlogs[tx.id]={id:tx.id,by:a,cause:d.cause,hours:d.hours,day:d.day,task:d.task.trim(),company:d.company||null,status:'pending',checker:null,note:'',ts:now};break}
+ case 'VCHECK':{const L=S.vlogs[d.log];if(!L)fail('Volunteer log not found');if(L.status!=='pending')fail('These hours were already '+(L.status==='verified'?'confirmed':'declined'));
+  const C=S.causes[L.cause];if(!C)fail('Cause not found');if(L.by===a)fail('You cannot confirm your own hours');
+  if(L.by===C.steward){if(!C.endorsed[a])fail('An endorser of the cause confirms the steward’s own hours')}else if(C.steward!==a)fail('Only the cause’s steward can confirm these hours');
+  if(typeof d.ok!=='boolean')fail('Confirm or decline');if(!opt(d.note,140))fail('Note too long');
+  L.status=d.ok?'verified':'declined';L.checker=a;L.ctx=tx.id;L.note=clean(d.note,140);L.checked=now;
+  if(d.ok){const M=S.members[L.by];if(M)M.vhours=(M.vhours||0)+L.hours;S.stats.vhours=(S.stats.vhours||0)+L.hours;C.vhours=(C.vhours||0)+L.hours;const co=L.company&&S.companies[L.company];if(co)co.vhours+=L.hours}
+  break}
+ case 'COMPANY':{
+  if(!str(d.name,2,60))fail('Name must be 2–60 characters');if(!opt(d.desc,300))fail('Description too long');
+  if(d.site&&!(str(d.site,10,80)&&/^https:\/\/[^\s<>"']+\.[^\s<>"']+$/.test(d.site)))fail('The website must start with https://');
+  if(!Number.isInteger(d.goal)||d.goal<0||d.goal>100000)fail('The yearly goal must be 0–100,000 hours');
+  const nm=d.name.trim();if(Object.values(S.companies).some(c=>c.name.toLowerCase()===nm.toLowerCase()))fail('A team with that name exists');
+  if(Object.values(S.companies).filter(c=>c.admins[a]).length>=5)fail('You can run up to 5 teams');
+  S.companies[tx.id]={id:tx.id,name:nm,desc:clean(d.desc,300),site:d.site?d.site.trim():'',goal:d.goal,admins:{[a]:now},members:{[a]:now},requests:{},vhours:0,created:now,by:a};break}
+ case 'CEDIT':{const co=S.companies[d.company];if(!co)fail('Team not found');if(!co.admins[a])fail('Only a team admin can edit it');
+  if(!opt(d.desc,300))fail('Description too long');if(d.site&&!(str(d.site,10,80)&&/^https:\/\/[^\s<>"']+\.[^\s<>"']+$/.test(d.site)))fail('The website must start with https://');
+  if(!Number.isInteger(d.goal)||d.goal<0||d.goal>100000)fail('The yearly goal must be 0–100,000 hours');
+  co.desc=clean(d.desc,300);co.site=d.site?d.site.trim():'';co.goal=d.goal;break}
+ case 'CJOIN':{const co=S.companies[d.company];if(!co)fail('Team not found');if(co.members[a])fail('You are already on this team');if(co.requests[a])fail('Your request is already waiting');
+  if(Object.keys(co.requests).length>=200)fail('This team has too many requests waiting');co.requests[a]=now;break}
+ case 'CADMIT':{const co=S.companies[d.company];if(!co)fail('Team not found');if(!co.admins[a])fail('Only a team admin can let people in');
+  if(!co.requests[d.who])fail('No request from that member');if(typeof d.ok!=='boolean')fail('Let in or decline');
+  delete co.requests[d.who];if(d.ok)co.members[d.who]=now;break}
+ case 'CLEAVE':{const co=S.companies[d.company];if(!co)fail('Team not found');if(!co.members[a])fail('You are not on this team');
+  if(co.admins[a]&&Object.keys(co.admins).length===1&&Object.keys(co.members).length>1)fail('Make another member an admin before you leave');
+  delete co.members[a];delete co.admins[a];break}
+ case 'CADMIN':{const co=S.companies[d.company];if(!co)fail('Team not found');if(!co.admins[a])fail('Only a team admin can do that');
+  if(!co.members[d.who])fail('That member is not on the team');if(co.admins[d.who])fail('Already an admin');co.admins[d.who]=now;break}
+ case 'CREMOVE':{const co=S.companies[d.company];if(!co)fail('Team not found');if(!co.admins[a])fail('Only a team admin can do that');
+  if(d.who===a)fail('Use Leave team to leave');if(!co.members[d.who])fail('That member is not on the team');
+  delete co.members[d.who];delete co.admins[d.who];break}
  case 'SALE':{
   if(!str(d.title,3,70))fail('Name must be 3–70 characters');if(!opt(d.desc,300)||!opt(d.where,60))fail('A field is too long');
   if(typeof d.start!=='number'||typeof d.end!=='number'||d.end<=d.start||d.end-d.start>14*864e5||d.end<=now||d.start>now+60*864e5)fail('A yard sale runs up to 14 days and must end in the future');
@@ -381,7 +420,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo8',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo9',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -456,14 +495,14 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb8.'+k,null)||[];
+ const load=k=>store.get('sb9.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb8.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb8.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb8.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb9.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb9.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb9.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb8.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb9.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
@@ -567,7 +606,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb8.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb9.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -607,7 +646,7 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo8',K);
+ N.demo=K;store.set('demo9',K);
  const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
  for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],agreed:GUIDE});
@@ -708,7 +747,7 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo8',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo9',N.demo);
  const [lu,wa,ha,om]=K2;
  for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
@@ -767,6 +806,27 @@ async function seedSandbox(){
  await mine(txs.splice(0));
  await add(wa,'IMPACT',{cause:c3.id,text:'The classroom posters are up in all six schools, and the Arabic and French leaflets went home with every pupil.',people:240});
  await mine(txs.splice(0));
+ // volunteer hours and two company teams
+ const vday=n=>{const d=new Date(Date.now()-n*864e5);d.setHours(12,0,0,0);return d.getTime()};
+ const co1=await add(pr,'COMPANY',{name:'Saltmarsh Software',desc:'A small remote web studio. Each of us gives a few hours a month to a cause on Barterbloc.',site:'',goal:60});
+ const co2=await add(lu,'COMPANY',{name:'Tidewater Tools Co-op',desc:'A carpenters’ and fixers’ co-op. We repair what our neighbours lend and borrow.',site:'',goal:40});
+ for(const k of [me,ha,te])await add(k,'CJOIN',{company:co1.id});for(const k of [jo,om])await add(k,'CJOIN',{company:co2.id});
+ await mine(txs.splice(0));
+ for(const k of [me,ha,te])await add(pr,'CADMIT',{company:co1.id,who:k.addr,ok:true});for(const k of [jo,om])await add(lu,'CADMIT',{company:co2.id,who:k.addr,ok:true});
+ await add(am,'CJOIN',{company:co1.id});
+ await mine(txs.splice(0));
+ const V1=[[pr,c3,3,128,'Designed the first-aid posters for six classrooms',co1,wa],[me,c3,2.5,120,'Illustrated the step-by-step first-aid cards',co1,wa],[wa,c3,4,115,'Trained four classes at Mathare Primary',null,so],
+  [lu,c4,4,110,'Repaired twelve donated hand drills',co2,te],[om,c4,3,100,'Sharpened and oiled the chisel set',co2,lu],[ha,c1,2,96,'Photographed the raised beds for the school newsletter',co1,am],
+  [jo,c4,2.5,85,'Fixed the library’s three cargo bikes',co2,lu],[so,c2,3,75,'Fired the oven for the first neighbour bake',null,jo],[te,c2,1.5,70,'Played piano at the first community bake',co1,so],
+  [pr,c1,2,64,'Built the sign-up page for parents',co1,am],[jo,c2,2,58,'Welded a new hinge for the oven door',co2,so],[am,c1,2,50,'Weeded and mulched the beds with the pupils',null,pr],
+  [om,c4,2,45,'Tiled the lending counter',co2,lu],[me,c1,1.5,40,'Drew the seed-packet labels for the pupils',co1,am],[ha,c3,3,33,'Photographed the trainings for the kit packers’ guide',co1,wa],
+  [lu,c4,3,27,'Built shelves from salvaged pallet wood',co2,om],[te,c2,2,18,'Ran a songs-and-sourdough afternoon at the oven',co1,so],[jo,c4,2,12,'Taught a bike-repair evening for borrowers',co2,lu],
+  [pr,c3,2,9,'Updated the kit checklist and printed 24 copies',co1,wa],[om,c4,1.5,6,'Catalogued forty tools',co2,'no'],[me,c3,2,4,'Packed first-aid kits with the trainers',co1,null],
+  [lu,c4,2,3,'Lent tools at the Saturday market',co2,null],[ha,c1,1,2,'Edited the photos from harvest day',co1,null]];
+ const VL=[];for(const [k,c,h,n,task,co] of V1){const d={cause:c.id,hours:h,day:vday(n),task};if(co)d.company=co.id;VL.push(await add(k,'VLOG',d))}
+ await mine(txs.splice(0));
+ for(let i=0;i<V1.length;i++){const ck=V1[i][6];if(ck==='no')await add(lu,'VCHECK',{log:VL[i].id,ok:false,note:'Wrong day: the cataloguing was on Saturday. Please log it again.'});else if(ck)await add(ck,'VCHECK',{log:VL[i].id,ok:true})}
+ await mine(txs.splice(0));
  const say=async(a,b,text,ref,mins)=>{try{await N.storeImpl.putMsg(await sealMsg(a,b.addr,text,ref,Date.now()-mins*60e3))}catch(e){}};
  await say(pr,so,'Hi Sofia, the review of your bakery site is in your inbox. Could you confirm the trade when you have a moment?',tE.id,50);
  await say(so,pr,'Sorry, busy week at the bakery! Reading it tonight.',tE.id,42);
@@ -814,7 +874,7 @@ function applyAppearance(){
 const nameOf=a=>{const m=N.view.members[a];return m?m.name:/^bb[0-9a-f]{38}$/.test(a)?short(a):'a node'};
 const isMe=a=>!!N.me&&N.me.addr===a;
 const meM=()=>N.me&&N.view.members[N.me.addr];
-const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','inbox','trades','network','wallet','people','leaders','ledger','guide'];
+const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','volunteer','inbox','trades','network','wallet','people','leaders','ledger','guide'];
 function route(){const v=(location.hash||'#market').slice(1).split('/')[0];return VIEWNAMES.includes(v)?v:'market'}
 const subRoute=()=>{const p=(location.hash||'').slice(1).split('/');return p.length>=3&&p[2]?{k:p[1],id:p[2]}:null};
 function render(){
@@ -994,6 +1054,7 @@ const VIEWS={
  sales(){return viewSales()},
  give(){return viewGive()},
  funding(){return viewFunding()},
+ volunteer(){return viewVolunteer()},
  inbox(){return viewInbox()},
  guide(){return GUIDE_HTML()}
 };
@@ -1011,10 +1072,17 @@ function describeTx(t){const d=t.data||{},V=N.view,Cn=id=>V.causes[id]?'“'+V.c
  case'GJOIN':case'GLEAVE':case'GDONE':case'GISSUE':case'GVOID':case'GCLOSE':{const g=V.groups[d.group],gt=g?'“'+g.title+'”':'a group trade';return{GJOIN:'joined ',GLEAVE:'called off ',GDONE:'confirmed their part of ',GISSUE:'reported a problem with a part of ',GVOID:'withdrew a part of ',GCLOSE:'closed and settled '}[t.type]+gt}
  case'EVENT':return'is hosting “'+d.title+'” · '+when(d.start);
  case'RSVP':case'UNRSVP':case'CHECKIN':case'ECANCEL':{const E=V.events[d.event],et=E?'“'+E.title+'”':'an event';return{RSVP:'saved a place at ',UNRSVP:'can no longer go to ',CHECKIN:'checked in at ',ECANCEL:'cancelled '}[t.type]+et}
+ case'VLOG':return'logged '+fmt(d.hours)+' volunteer h for '+Cn(d.cause)+(d.task?': '+d.task:'');
+ case'VCHECK':{const Lg=V.vlogs[d.log];return(d.ok?'confirmed ':'declined ')+(Lg?nameOf(Lg.by)+'’s '+fmt(Lg.hours)+' volunteer h for '+Cn(Lg.cause):'volunteer hours')}
+ case'COMPANY':return'started the company team “'+d.name+'”';
+ case'CEDIT':case'CJOIN':case'CADMIT':case'CLEAVE':case'CADMIN':case'CREMOVE':{const co=V.companies[d.company],cn=co?'“'+co.name+'”':'a company team';return{CEDIT:'updated '+cn,CJOIN:'asked to join '+cn,CADMIT:d.ok?'let '+nameOf(d.who)+' into '+cn:'declined '+nameOf(d.who)+'’s request to join '+cn,CLEAVE:'left '+cn,CADMIN:'made '+nameOf(d.who)+' an admin of '+cn,CREMOVE:'removed '+nameOf(d.who)+' from '+cn}[t.type]}
  default:return t.type}}
 function involves(t,addr){if(t.from===addr)return true;const d=t.data||{},V=N.view;
  if(['VOUCH','GIVE','GRANT'].includes(t.type)&&d.to===addr)return true;
  if(t.type==='IMPACT'){const C=V.causes[d.cause];if(C&&C.donors[addr])return true}
+ if(t.type==='VLOG'){const C=V.causes[d.cause];if(C&&(C.steward===addr||(t.from===C.steward&&C.endorsed[addr])))return true}
+ if(t.type==='VCHECK'){const Lg=V.vlogs[d.log];if(Lg&&Lg.by===addr)return true}
+ if(['CJOIN','CADMIT','CADMIN','CREMOVE'].includes(t.type)){const co=V.companies[d.company];if(t.type==='CJOIN'?co&&co.admins[addr]:d.who===addr)return true}
  const C=V.causes[d.cause||d.to];if(C&&C.steward===addr&&['ENDORSE','GIVE','GRANT'].includes(t.type))return true;
  if(t.type==='BID'||t.type==='AWARD'){const L=V.listings[d.listing];if(L&&L.owner===addr)return true;if(t.type==='AWARD'&&L&&L.auction){const b=L.auction.bids.find(x=>x.id===d.bid);if(b&&b.by===addr)return true}}
  if(t.type==='LIST'&&d.sale&&V.sales[d.sale]&&V.sales[d.sale].host===addr)return true;
@@ -1531,7 +1599,7 @@ function causeCard(c){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorsed
  <div class="th"><span><b>${esc(fmt(c.raised))} h</b> raised of ${c.goal} h</span><span>${donors} donor${donors===1?'':'s'} · ${esc(fmt(c.bal))} h to grant</span></div>
  <p class="who">Steward <button class="lnk" data-act="person" data-a="${esc(c.steward)}">${esc(nameOf(c.steward))}</button>${c.granted?` · ${esc(fmt(c.granted))} h granted so far`:''}</p>
  ${c.grants.length?`<ul class="feed">${c.grants.slice(-3).reverse().map(g=>`<li><span class="hgt">${esc(fmt(g.h))} h</span><span>to <b>${esc(nameOf(g.to))}</b>: ${esc(g.note)}</span></li>`).join('')}</ul>`:''}
- <div class="acts">${m?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>${me===c.steward?`<button class="btn sea sm" data-act="grant" data-id="${esc(c.id)}" ${c.verified&&c.bal>0?'':`disabled title="${c.verified?'Nothing to grant yet':'Needs '+ENDORSE_N+' endorsements first'}"`}>Make a grant</button>`:`${!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(c.steward)}" data-ref="${esc(c.id)}">Message the steward</button>`}`:''}${m&&me===c.steward?`<button class="btn ghost sm" data-act="impact" data-id="${esc(c.id)}">Post an update</button>`:''}<a class="btn ghost sm" href="#funding/c/${esc(c.id)}">Impact report</a></div></article>`}
+ <div class="acts">${m?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>${me===c.steward?`<button class="btn sea sm" data-act="grant" data-id="${esc(c.id)}" ${c.verified&&c.bal>0?'':`disabled title="${c.verified?'Nothing to grant yet':'Needs '+ENDORSE_N+' endorsements first'}"`}>Make a grant</button>`:`${!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}<button class="btn ghost sm" data-act="msg" data-a="${esc(c.steward)}" data-ref="${esc(c.id)}">Message the steward</button>`}`:''}${m&&me===c.steward?`<button class="btn ghost sm" data-act="impact" data-id="${esc(c.id)}">Post an update</button>`:''}${m&&c.active?`<button class="btn ghost sm" data-act="vlog" data-cause="${esc(c.id)}">Log volunteer hours</button>`:''}<a class="btn ghost sm" href="#funding/c/${esc(c.id)}">Impact report</a></div></article>`}
 // ================= funding tracker: follow every hour from donor to receiver =================
 // Causes keep their colour for good: it follows creation order, never rank. Past six causes, grey.
 const FC=['var(--fc1)','var(--fc2)','var(--fc3)','var(--fc4)','var(--fc5)','var(--fc6)'];
@@ -1617,7 +1685,7 @@ function fundCard(c,F){const m=meM(),me=N.me&&N.me.addr,ne=Object.keys(c.endorse
  <div class="fkey"><span><i class="g"></i>${esc(fmt(c.granted))} h granted</span><span><i class="h"></i>${esc(fmt(c.bal))} h held</span><span>${Math.round(Math.min(100,c.raised/goal*100))}% of goal</span></div>
  <ul class="fchk"><li class="${c.verified?'ok':'wait'}"><i>${c.verified?'✓':'◌'}</i> ${c.verified?`Verified by ${ne} endorsements`:`${ne} of ${ENDORSE_N} endorsements, cannot grant yet`}</li>
  <li class="${ok?'ok':'bad'}"><i>${ok?'✓':'✗'}</i> ${ok?'Books balance: raised = granted + held':'Books do not balance'}</li>
- <li><i>·</i> ${donors} donor${donors===1?'':'s'} · ${c.grants.length} grant${c.grants.length===1?'':'s'}${last?' · last movement '+esc(agoTxt(last.ts)):''}</li></ul>
+ <li><i>·</i> ${donors} donor${donors===1?'':'s'} · ${c.grants.length} grant${c.grants.length===1?'':'s'}${last?' · last movement '+esc(agoTxt(last.ts)):''}</li>${c.vhours?`<li><i>·</i> ${esc(fmt(c.vhours))} volunteer h confirmed · <a class="lnk" href="#funding/c/${esc(c.id)}">see who helped</a></li>`:''}</ul>
  ${up?`<p class="fupd"><b>Latest update</b> · ${esc(agoTxt(up.ts))}<br>${esc(up.text.length>150?up.text.slice(0,149)+'…':up.text)}</p>`:''}
  <div class="acts"><a class="btn ghost sm" href="#funding/c/${esc(c.id)}">Impact report</a><button class="btn ghost sm" data-act="trace" data-id="${esc(c.id)}">Trace every hour</button>${m&&c.active?`<button class="btn sm" data-act="give" data-to="${esc(c.id)}">Donate</button>`:''}${m&&!c.verified&&c.steward!==me&&!c.endorsed[me]&&trusted(m)?`<button class="btn ghost sm" data-act="endorse" data-id="${esc(c.id)}">Endorse</button>`:''}${m&&c.steward===me?`<button class="btn ghost sm" data-act="impact" data-id="${esc(c.id)}">Post an update</button>`:''}</div></article>`}
 function fundFeed(F){const list=F.fl.slice(-30).reverse(),st=(UI.fs=UI.fs||{})[N.mode]||(UI.fs[N.mode]={seen:new Set(),init:false});
@@ -1782,6 +1850,7 @@ function viewImpact(id){const F=fundModel(),c=F.V.causes[id],m=meM(),me=N.me&&N.
  const dl=[...donors.values()].sort((a,b)=>b.h-a.h),ids=[...new Set([c.id,...rows.map(f=>f.tx||f.id),...(c.updates||[]).map(u=>u.id)])];
  const sealedN=rows.filter(f=>f.blk!=null).length,fair=outs.every(f=>f.to!==c.steward&&F.V.members[f.to]);
  const cached=ids.map(i=>proofs.get(proofKey(i).key)),done=cached.every(Boolean),bad=done?cached.filter(p=>!(p.sig&&p.hashOk)).length:0;
+ h+=causeVol(id,F);
  h+=`<div class="cols icols"><section class="card"><h2>Who gave</h2><p class="note">${donors.size} donor${donors.size===1?'':'s'}, ${ins.length} gift${ins.length===1?'':'s'}. Every name links to a member’s public record.</p>${dl.length?`<ul class="idon">${dl.slice(0,40).map(x=>`<li>${fWho(F,x.a)}<span>${esc(fmt(x.h))} h${x.n>1?` · ${x.n} gifts`:''}</span></li>`).join('')}</ul>${dl.length>40?`<p class="note">And ${dl.length-40} more in the statement below.</p>`:''}`:'<div class="empty">No gifts yet.</div>'}</section>
  <section class="card"><h2>Checks anyone can repeat</h2><ul class="fchk ichk">
  <li class="${ok?'ok':'bad'}"><i>${ok?'✓':'✗'}</i> ${ok?`Books balance: ${esc(fmt(c.raised))} h raised = ${esc(fmt(c.granted))} h granted + ${esc(fmt(c.bal))} h held`:'The books do not balance'}</li>
@@ -1794,6 +1863,147 @@ function viewImpact(id){const F=fundModel(),c=F.V.causes[id],m=meM(),me=N.me&&N.
  h+=`<section class="card istmt"><div class="fmaphead"><div><h2>Full statement</h2><p class="note">Every hour in and out, in ledger order. Open any receipt for its proof.</p></div><button class="btn ghost sm noprint" data-act="csvcause" data-id="${esc(id)}">Download CSV</button></div>${rows.length?`<div class="fscroll"><table class="ftab"><thead><tr><th>When</th><th>Movement</th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th><th>Block</th><th>Receipt</th></tr></thead><tbody>${rows.map(f=>{const inn=f.to===id;run+=inn?f.h:-f.h;return`<tr><td>${esc(dt(f.ts))}</td><td>${inn?`${esc(FKIND[f.kind]||'Gift')} from ${esc(nameOf(f.from))}`:`Grant to ${esc(nameOf(f.to))}: ${esc(f.note)}`}</td><td class="r">${inn?esc(fmt(f.h)):''}</td><td class="r">${inn?'':esc(fmt(f.h))}</td><td class="r">${esc(fmt(r2(run)))}</td><td>${f.blk!=null?'#'+f.blk:'waiting'}</td><td><button class="lnk" data-act="receipt" data-id="${esc(f.id)}">${esc(rcptNo(f))}</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty">Nothing has moved yet.</div>'}</section>`;
  h+=`<p class="note ifoot">Generated by ${esc(BRANDS[brandId()].name)} from ${tip?`block #${tip.height} (${esc(tip.hash.slice(0,16))}…)`:'an empty ledger'} on ${esc(dLong(Date.now()))}. Every figure in hours is recomputed in this browser from signed transactions, and anyone can check them in the Ledger. Updates and people counts are reported by the steward. Time credits are not money, and this is not a financial statement.</p>`;
  return h}
+// ================= volunteer hours and company teams =================
+// Volunteer hours are time given to a cause directly, in person or online. A cause's steward confirms them, and they never change anyone's time balance.
+const dayTxt=ts=>new Date(ts).toLocaleDateString([],{dateStyle:'medium'});
+const yearOf=ts=>new Date(ts).getFullYear();
+const initials=s=>String(s).split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('');
+const vsum=l=>l.reduce((s,x)=>s+x.hours,0);
+function canCheck(L,a,V){const C=V.causes[L.cause];if(!C||!a||L.status!=='pending'||L.by===a)return false;return L.by===C.steward?!!C.endorsed[a]:C.steward===a}
+const myTeams=a=>Object.values(N.view.companies).filter(c=>c.members[a]);
+function vBadge(L,V){const C=V.causes[L.cause];
+ if(L.status==='verified')return`<span class="vb ok" title="Confirmed by ${esc(nameOf(L.checker))}">✓ Confirmed</span>`;
+ if(L.status==='declined')return`<span class="vb no" title="${esc(L.note?'Declined: '+L.note:'Declined')}">✗ Declined</span>`;
+ return`<span class="vb wait">◌ ${C&&L.by===C.steward?'Waiting for an endorser':'Waiting for the steward'}</span>`}
+function vRow(L,V,o){o=o||{};const C=V.causes[L.cause],co=L.company&&V.companies[L.company],can=canCheck(L,N.me&&N.me.addr,V);
+ return`<li class="vrow ${L.status}"><span class="fmh">${esc(fmt(L.hours))} h</span><span><b>${o.noWho?'':esc(nameOf(L.by))+': '}${esc(L.task)}</b><small>${esc(dayTxt(L.day))}${o.noCause?'':' · '+esc(C?C.title:'a cause')}${co&&!o.noCo?' · '+esc(co.name):''}${L.status==='verified'&&L.checker?' · confirmed by '+esc(nameOf(L.checker)):''}${L.status==='declined'&&L.note?' · “'+esc(L.note)+'”':''}</small></span>
+ <span class="vst">${vBadge(L,V)}${can?`<span class="vbtns"><button class="btn sm sea" data-act="vcheck" data-id="${esc(L.id)}" data-ok="1">Confirm</button><button class="btn ghost sm" data-act="vcheck" data-id="${esc(L.id)}" data-ok="0">Decline</button></span>`:''}</span></li>`}
+function vlogDlg(cause,company){const m=meM();if(!m){joinDlg();return}const V=N.view,C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>a.title.localeCompare(b.title)),T=myTeams(m.addr);
+ if(!C.length){toast('There are no active causes to volunteer for yet','err');return}
+ const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`,today=new Date();
+ openDlg(`<h2>Log volunteer hours</h2><p class="note">Time you gave a cause yourself, in person or online, such as packing kits, teaching a class or designing posters. The cause’s steward confirms it, then it counts for you${T.length?' and your team':''}. Volunteer hours are public on the ledger and never change your time balance.</p>
+ <label class="f">Cause<select name="cause">${C.map(c=>`<option value="${esc(c.id)}" ${cause===c.id?'selected':''}>${esc(c.title)}</option>`).join('')}</select></label>
+ <div class="row2"><label class="f">Day<input name="day" type="date" value="${iso(today)}" max="${iso(today)}" min="${iso(new Date(Date.now()-90*864e5))}"></label><label class="f">Hours<input name="hours" type="number" min="0.25" max="12" step="0.25" value="2"></label></div>
+ <label class="f">What you did (public)<input name="task" maxlength="140" placeholder="Packed 20 first-aid kits"></label>
+ ${T.length?`<label class="f">Count it for a company team<select name="company"><option value="">No team</option>${T.map((c,i)=>`<option value="${esc(c.id)}" ${(company?c.id===company:i===0)?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>`:''}`,
+ async fd=>{const p=fv(fd,'day').split('-').map(Number);if(p.length!==3||p.some(x=>!x))throw new Error('Pick a day');
+  const d={cause:fv(fd,'cause'),hours:Number(fd.get('hours')),day:new Date(p[0],p[1]-1,p[2],12).getTime(),task:fv(fd,'task')};if(fv(fd,'company'))d.company=fv(fd,'company');
+  const tx=await act('VLOG',d);if(!tx)return false;const C0=N.view.causes[d.cause];toast(C0&&C0.steward===m.addr?'Logged. An endorser of the cause will confirm it.':'Logged. The steward will confirm it.')},null,'Log hours')}
+function vcheckAct(id,ok){const L=N.view.vlogs[id];if(!L)return;
+ if(ok){act('VCHECK',{log:id,ok:true}).then(t=>t&&toast('Confirmed '+fmt(L.hours)+' h for '+nameOf(L.by)));return}
+ openDlg(`<h2>Decline these hours?</h2><p>${esc(nameOf(L.by))} logged <b>${esc(fmt(L.hours))} h</b> on ${esc(dayTxt(L.day))}: “${esc(L.task)}”.</p><label class="f">Why (public, optional)<input name="note" maxlength="140" placeholder="Already logged for this shift"></label>`,
+  async fd=>{const t=await act('VCHECK',{log:id,ok:false,note:fv(fd,'note')});if(!t)return false;toast('Declined')},null,'Decline')}
+// Confirmed hours by month, stacked by cause in the causes' fixed colours.
+function volMonths(logs,F){if(!logs.length)return'<div class="empty">No confirmed hours yet.</div>';
+ const key=ts=>{const d=new Date(ts);return d.getFullYear()*12+d.getMonth()},now=key(Date.now()),first=Math.max(Math.min(...logs.map(x=>key(x.day))),now-11),months=[];for(let k=first;k<=now;k++)months.push(k);
+ const by=new Map(months.map(k=>[k,new Map()]));logs.forEach(x=>{const b=by.get(key(x.day));if(b)b.set(x.cause,(b.get(x.cause)||0)+x.hours)});
+ const tot=k=>[...by.get(k).values()].reduce((s,v)=>s+v,0),mx=Math.max(1,...months.map(tot)),step=niceStep(mx*1.1/4),ymax=Math.ceil(mx*1.1/step)*step;
+ const mw=$('#main'),W=Math.round(Math.min(720,Math.max(300,(mw?mw.clientWidth:760)-42))),Hh=210,ml=40,mr=8,mt=14,mb=26,pw=W-ml-mr,ph=Hh-mt-mb,slot=pw/months.length,bw=Math.min(54,slot*.62),y=v=>mt+ph-v/ymax*ph,f1=v=>v.toFixed(1);
+ const order=F.all.map(c=>c.id),lab=k=>new Date(Math.floor(k/12),k%12,1).toLocaleDateString([],{month:'short'})+(k%12===0||k===first?' '+Math.floor(k/12):''),every=slot<46?2:1;
+ const ticks=[];for(let v=0;v<=ymax+1e-9;v+=step)ticks.push(v);
+ const grid=ticks.map(v=>`<line x1="${ml}" x2="${ml+pw}" y1="${f1(y(v))}" y2="${f1(y(v))}"/><text x="${ml-6}" y="${f1(y(v)+4)}" text-anchor="end">${esc(fmt(v))}${v?' h':''}</text>`).join('');
+ const bars=months.map((k,i)=>{const cx=ml+(i+.5)*slot,x0=cx-bw/2,b=by.get(k),T=tot(k),segs=order.filter(id=>b.get(id)),name=lab(k)+(k%12===0||k===first?'':' '+Math.floor(k/12));let acc=0;
+  const r=segs.map((id,j)=>{const v=b.get(id),yt=y(acc+v),yb=y(acc),top=j===segs.length-1,hgt=Math.max(1,yb-yt),c=F.col[id]||'var(--mut)',t=`${name} · ${(F.V.causes[id]||{}).title||'A cause'}: ${fmt(v)} h of ${fmt(T)} h`;acc+=v;
+   const shape=top&&hgt>4?`<path class="vseg" d="M${f1(x0)},${f1(yb)}V${f1(yt+4)}Q${f1(x0)},${f1(yt)} ${f1(x0+4)},${f1(yt)}H${f1(x0+bw-4)}Q${f1(x0+bw)},${f1(yt)} ${f1(x0+bw)},${f1(yt+4)}V${f1(yb)}Z" style="fill:${c}"><title>${esc(t)}</title></path>`:`<rect class="vseg" x="${f1(x0)}" y="${f1(yt)}" width="${f1(bw)}" height="${f1(hgt)}" style="fill:${c}"><title>${esc(t)}</title></rect>`;return shape}).join('');
+  return r+(T&&months.length<=6?`<text class="ilab" x="${f1(cx)}" y="${f1(y(T)-6)}" text-anchor="middle">${esc(fmt(T))} h</text>`:'')+(i%every===0||i===months.length-1?`<text x="${f1(cx)}" y="${Hh-8}" text-anchor="middle">${esc(lab(k))}</text>`:'')}).join('');
+ const used=order.filter(id=>logs.some(x=>x.cause===id)),sum=`${fmt(vsum(logs))} confirmed volunteer hours over ${months.length} month${months.length===1?'':'s'}, across ${used.length} cause${used.length===1?'':'s'}.`;
+ return`${used.length>1?`<div class="legend">${used.map(id=>`<span><i style="background:${F.col[id]};height:10px;width:10px;border-radius:2px"></i>${esc(F.V.causes[id].title)}</span>`).join('')}</div>`:''}
+ <svg viewBox="0 0 ${W} ${Hh}" width="${W}" role="img" aria-label="${esc(sum)}"><g class="igrid">${grid}</g>${bars}<line class="ibase" x1="${ml}" x2="${ml+pw}" y1="${f1(y(0))}" y2="${f1(y(0))}"/></svg>`}
+// Horizontal bars of confirmed hours, one row per cause or per person.
+function vBars(rows,dc,cls){if(!rows.length)return'<div class="empty">Nothing confirmed yet.</div>';const mx=Math.max(...rows.map(r=>r.h),1);
+ return`<ul class="ibars ${cls||''}">${rows.map(r=>`<li style="--cc:${r.c||dc||'var(--ink)'}"><span class="inm">${r.label}</span><i><s style="width:${Math.max(1.5,r.h/mx*100).toFixed(1)}%"></s></i><b>${esc(fmt(r.h))} h</b>${r.sub?`<small>${r.sub}</small>`:''}</li>`).join('')}</ul>`}
+function causeRows(logs,F,V){const m=new Map();logs.forEach(x=>{const o=m.get(x.cause)||{id:x.cause,h:0,p:new Set()};o.h+=x.hours;o.p.add(x.by);m.set(x.cause,o)});
+ return[...m.values()].sort((a,b)=>b.h-a.h).map(o=>{const c=V.causes[o.id];return{h:o.h,c:F.col[o.id],label:c?`<a class="lnk" href="#funding/c/${esc(o.id)}">${esc(c.title)}</a>`:'A cause',sub:`${o.p.size} volunteer${o.p.size===1?'':'s'}`}})}
+function personRows(logs,F){const m=new Map();logs.forEach(x=>{const o=m.get(x.by)||{a:x.by,h:0,n:0};o.h+=x.hours;o.n++;m.set(x.by,o)});
+ return[...m.values()].sort((a,b)=>b.h-a.h).map(o=>({h:o.h,label:fWho(F,o.a),sub:`${o.n} log${o.n===1?'':'s'}`}))}
+function coCard(co,V){const me=N.me&&N.me.addr,m=meM(),yr=new Date().getFullYear(),L=Object.values(V.vlogs).filter(x=>x.company===co.id&&x.status==='verified'),ytd=vsum(L.filter(x=>yearOf(x.day)===yr)),n=Object.keys(co.members).length,act=Object.keys(co.members).filter(a=>L.some(x=>x.by===a)).length,pct=co.goal?Math.min(100,ytd/co.goal*100):0;
+ return`<article class="card cocard"><div class="cohead"><span class="coav" aria-hidden="true">${esc(initials(co.name))}</span><div><h3>${esc(co.name)}</h3><p class="note">${n} member${n===1?'':'s'} · ${act} volunteering${co.admins[me]?' · you are an admin':co.members[me]?' · you are a member':co.requests[me]?' · your request is waiting':''}</p></div></div>
+ ${co.desc?`<p class="note">${esc(co.desc)}</p>`:''}<p class="fbig"><b>${esc(fmt(ytd))} h</b> confirmed in ${yr}${co.goal?` of a ${esc(fmt(co.goal))} h goal`:''}</p>
+ ${co.goal?`<i class="cobar" role="img" aria-label="${esc(`${Math.round(pct)}% of the yearly goal`)}"><s style="width:${pct.toFixed(1)}%"></s></i>`:''}
+ <div class="acts"><a class="btn ghost sm" href="#volunteer/co/${esc(co.id)}">Team dashboard</a>${m&&!co.members[me]&&!co.requests[me]?`<button class="btn sm" data-act="cjoin" data-id="${esc(co.id)}">Ask to join</button>`:''}</div></article>`}
+function viewVolunteer(){const s=subRoute();
+ if(s&&s.k==='co')return N.view.companies[s.id]?viewCompany(s.id):connecting()+`<div class="empty">${N.loading||(N.mode==='live'&&N.db===undefined)?'Looking for this team on the ledger…':'This company team is not on this ledger.'} <a class="lnk" href="#volunteer">Back to volunteering</a></div>`;
+ const V=N.view,F=fundModel(),m=meM(),me=N.me&&N.me.addr,yr=new Date().getFullYear(),live=N.mode==='live';
+ const logs=Object.values(V.vlogs).sort((a,b)=>b.day-a.day||b.ts-a.ts),ok=logs.filter(x=>x.status==='verified'),pend=logs.filter(x=>x.status==='pending'),cos=Object.values(V.companies).sort((a,b)=>b.vhours-a.vhours||a.created-b.created),todo=me?pend.filter(x=>canCheck(x,me,V)):[];
+ let h=connecting()+`<section class="fhero card"><div><p class="fstat ${live&&N.db&&!N.dbErr?'on':''}"><i></i>${live?'Live commons, public: anyone can check it':'Sandbox: demo data kept in this browser'}</p>
+ <h2>Volunteer hours tracker</h2><p>Log the time you give a cause yourself, in person or online. Its steward confirms it on the ledger, so every hour counted is one someone vouched for. Companies can form teams, set a yearly goal and share a report of their people’s volunteering. Volunteer hours never change anyone’s time balance.</p></div>
+ <div class="acts">${m?'<button class="btn" data-act="vlog">Log volunteer hours</button><button class="btn sea" data-act="newcompany">Start a company team</button>':live?'<button class="btn" data-act="join">Join to volunteer</button>':''}</div></section>`;
+ const vols=new Set(ok.map(x=>x.by)),onTeams=new Set(cos.flatMap(c=>Object.keys(c.members))).size;
+ const tiles=[[fmt(vsum(ok))+' h','confirmed volunteer hours',`${ok.length} log${ok.length===1?'':'s'} by ${vols.size} volunteer${vols.size===1?'':'s'}`],
+  [fmt(vsum(ok.filter(x=>yearOf(x.day)===yr)))+' h',`confirmed for ${yr}`,'counted by the day the work was done'],
+  [String(new Set(ok.map(x=>x.cause)).size),'causes helped',`of ${Object.keys(V.causes).length} on the ledger`],
+  [String(cos.length),`company team${cos.length===1?'':'s'}`,`${onTeams} ${onTeams===1?'person':'people'} on teams`],
+  [fmt(vsum(pend))+' h','waiting to be confirmed',`${pend.length} log${pend.length===1?'':'s'}`]];
+ h+=`<div class="ftiles">${tiles.map(([n,l,sm])=>`<div class="card ftile"><b>${esc(n)}</b><span>${esc(l)}</span><small>${esc(sm)}</small></div>`).join('')}</div>`;
+ if(todo.length)h+=`<section class="card vtodo"><h2>Waiting for you to confirm</h2><p class="note">You steward these causes, or endorse a cause whose steward logged hours. Confirm only hours you can vouch for.</p><ul class="vlist">${todo.map(x=>vRow(x,V)).join('')}</ul></section>`;
+ if(m){const mine=logs.filter(x=>x.by===me),mok=mine.filter(x=>x.status==='verified'),T=myTeams(me);
+  h+=`<section class="card vmine"><div class="fmaphead"><div><h2>Your volunteering</h2><p class="note">As ${esc(m.name)}${T.length?' · team'+(T.length===1?' ':'s ')+T.map(c=>`<a class="lnk" href="#volunteer/co/${esc(c.id)}">${esc(c.name)}</a>`).join(', '):''}.</p></div><div class="acts"><button class="btn ghost sm" data-act="vrecord">Volunteer record</button><button class="btn ghost sm" data-act="csvvol">Download CSV</button></div></div>
+  <div class="kv sm fmkv"><div><b>${esc(fmt(vsum(mok.filter(x=>yearOf(x.day)===yr))))} h</b>confirmed for ${yr}</div><div><b>${esc(fmt(vsum(mok)))} h</b>confirmed in all</div><div><b>${esc(fmt(vsum(mine.filter(x=>x.status==='pending'))))} h</b>waiting</div><div><b>${new Set(mok.map(x=>x.cause)).size}</b>causes helped</div></div>
+  ${mine.length?`<ul class="vlist">${mine.slice(0,6).map(x=>vRow(x,V,{noWho:true})).join('')}</ul>${mine.length>6?`<p class="note">The latest 6 of ${mine.length}. Your volunteer record lists them all.</p>`:''}`:'<p class="note">Nothing logged yet. After you help a cause, in person or online, log the hours here and its steward confirms them.</p>'}</section>`}
+ h+=`<section class="card ichart vchart"><h2>Confirmed hours by month</h2><p class="note">Stacked by cause, by the day the work was done. Point at a block for its hours.</p>${volMonths(ok,F)}</section>`;
+ h+=`<div class="cols icols"><section class="card"><h2>By cause</h2><p class="note">Confirmed hours. Open a cause for its impact report.</p>${vBars(causeRows(ok,F,V),null,'vstk')}</section><section class="card"><h2>Most hours given</h2><p class="note">Confirmed hours, all time.</p>${vBars(personRows(ok,F).slice(0,8))}</section></div>`;
+ h+=`<div class="bar"><div><h2 style="margin:0">Company teams</h2><p class="note" style="margin:4px 0 0">Teams count the confirmed hours their members give, against a yearly goal. Anyone can open a team’s report.</p></div>${m?'<button class="btn sea" data-act="newcompany">Start a company team</button>':''}</div>`;
+ h+=cos.length?`<div class="grid cogrid">${cos.map(c=>coCard(c,V)).join('')}</div>`:'<div class="empty">No company teams yet.</div>';
+ h+=`<section class="card"><h2>Latest volunteer logs</h2><p class="note">Newest first, with who confirmed them.</p>${logs.length?`<ul class="vlist">${logs.slice(0,15).map(x=>vRow(x,V)).join('')}</ul>`:'<div class="empty">No volunteer hours logged yet.</div>'}</section>`;
+ return h}
+function viewCompany(id){const V=N.view,F=fundModel(),co=V.companies[id],m=meM(),me=N.me&&N.me.addr,adm=!!(me&&co.admins[me]),mem=!!(me&&co.members[me]),yr=new Date().getFullYear(),tip=N.best.at(-1);
+ const L=Object.values(V.vlogs).filter(x=>x.company===id).sort((a,b)=>b.day-a.day||b.ts-a.ts),ok=L.filter(x=>x.status==='verified'),pend=L.filter(x=>x.status==='pending');
+ const ytd=vsum(ok.filter(x=>yearOf(x.day)===yr)),members=Object.keys(co.members),actv=members.filter(a=>ok.some(x=>x.by===a)).length,pct=co.goal?Math.round(ytd/co.goal*100):0,ppl=new Set(ok.map(x=>x.by)).size;
+ let h=connecting()+`<div class="ibar noprint"><a class="lnk" href="#volunteer">← Volunteering</a><div class="acts"><button class="btn ghost sm" data-act="print">Print or save as PDF</button><button class="btn ghost sm" data-act="copylink" data-u="${esc(shareUrl('volunteer/co/'+id))}">Copy link</button><button class="btn ghost sm" data-act="csvco" data-id="${esc(id)}">Download CSV</button>${adm?`<button class="btn ghost sm" data-act="cedit" data-id="${esc(id)}">Edit team</button>`:''}${mem?`<button class="btn sm" data-act="vlog" data-co="${esc(id)}">Log volunteer hours</button><button class="btn ghost sm" data-act="cleave" data-id="${esc(id)}">Leave team</button>`:m?(co.requests[me]?'<span class="badge">Your request is waiting</span>':`<button class="btn sm" data-act="cjoin" data-id="${esc(id)}">Ask to join</button>`):''}</div></div>`;
+ h+=`<section class="card ihead"><p class="ieye"><span class="coav sm" aria-hidden="true">${esc(initials(co.name))}</span>Company volunteering report${N.mode==='live'?'':' · sandbox demo data'}</p><h2>${esc(co.name)}</h2>${co.desc?`<p>${esc(co.desc)}</p>`:''}
+ <p class="note">${co.site?`<a class="lnk" href="${esc(co.site)}" target="_blank" rel="noopener nofollow">${esc(co.site.replace(/^https:\/\//,''))}</a> · `:''}Started ${esc(dayTxt(co.created))} · admin${Object.keys(co.admins).length===1?'':'s'} ${Object.keys(co.admins).map(a=>fWho(F,a)).join(', ')}</p>
+ ${co.goal?`<div class="cogoal"><p><b>${esc(fmt(ytd))} h</b> of the ${esc(fmt(co.goal))} h goal for ${yr} · ${pct}%</p><i class="cobar big" role="img" aria-label="${esc(`${pct}% of the ${yr} goal`)}"><s style="width:${Math.min(100,pct)}%"></s></i></div>`:''}
+ <p class="note">Figures as of ${tip?`block #${tip.height}, sealed ${esc(agoTxt(tip.ts))}`:'an empty ledger'}. Hours count once the cause’s steward confirms them.</p></section>`;
+ const tiles=[[fmt(ytd)+' h',`confirmed for ${yr}`,`${co.goal?`${pct}% of the ${fmt(co.goal)} h goal · `:''}${fmt(vsum(ok))} h in all`],
+  [`${actv} of ${members.length}`,'members volunteering',members.length?`${Math.round(actv/members.length*100)}% of the team`:''],[String(new Set(ok.map(x=>x.cause)).size),'causes helped',''],
+  [fmt(ppl?Math.round(vsum(ok)/ppl*10)/10:0)+' h','per volunteer',`average over ${ok.length} confirmed log${ok.length===1?'':'s'}`],[fmt(vsum(pend))+' h','waiting to be confirmed',`${pend.length} log${pend.length===1?'':'s'} with stewards`]];
+ h+=`<div class="ftiles">${tiles.map(([n,l,sm])=>`<div class="card ftile"><b>${esc(n)}</b><span>${esc(l)}</span>${sm?`<small>${esc(sm)}</small>`:''}</div>`).join('')}</div>`;
+ h+=`<section class="card ichart vchart"><h2>Confirmed hours by month</h2><p class="note">Stacked by cause, by the day the work was done.</p>${volMonths(ok,F)}</section>`;
+ h+=`<div class="cols icols"><section class="card"><h2>Causes the team helped</h2>${vBars(causeRows(ok,F,V),null,'vstk')}</section><section class="card"><h2>Hours by person</h2>${vBars(personRows(ok,F))}</section></div>`;
+ const reqs=Object.keys(co.requests);
+ const rowsM=members.map(a=>{const mine=L.filter(x=>x.by===a);return{a,ok:vsum(mine.filter(x=>x.status==='verified')),p:vsum(mine.filter(x=>x.status==='pending')),n:mine.length,last:mine[0]}}).sort((x,y)=>y.ok-x.ok);
+ h+=`<section class="card cotm"><div class="fmaphead"><div><h2>Team</h2><p class="note">${members.length} member${members.length===1?'':'s'}${reqs.length?` · ${reqs.length} asking to join`:''}. Membership is public on the ledger.</p></div></div>
+ ${adm&&reqs.length?`<h3>Asking to join</h3><ul class="vlist">${reqs.map(a=>`<li class="vrow"><span class="coav sm" aria-hidden="true">${esc(initials(nameOf(a)))}</span><span><b>${fWho(F,a)}</b><small>Asked ${esc(agoTxt(co.requests[a]))}</small></span><span class="vbtns"><button class="btn sm sea" data-act="cadmit" data-id="${esc(id)}" data-a="${esc(a)}" data-ok="1">Let in</button><button class="btn ghost sm" data-act="cadmit" data-id="${esc(id)}" data-a="${esc(a)}" data-ok="0">Decline</button></span></li>`).join('')}</ul>`:''}
+ <div class="fscroll"><table class="ftab"><thead><tr><th>Member</th><th>Role</th><th class="r">Confirmed</th><th class="r">Waiting</th><th>Last log</th>${adm?'<th class="noprint"></th>':''}</tr></thead><tbody>${rowsM.map(r=>`<tr><td>${fWho(F,r.a)}</td><td>${co.admins[r.a]?'Admin':'Member'}</td><td class="r">${esc(fmt(r.ok))} h</td><td class="r">${r.p?esc(fmt(r.p))+' h':'–'}</td><td>${r.last?esc(dayTxt(r.last.day)):'–'}</td>${adm?`<td class="noprint">${r.a!==me?`${co.admins[r.a]?'':`<button class="lnk" data-act="cadmin" data-id="${esc(id)}" data-a="${esc(r.a)}">Make admin</button> · `}<button class="lnk" data-act="cremove" data-id="${esc(id)}" data-a="${esc(r.a)}">Remove</button>`:'You'}</td>`:''}</tr>`).join('')}</tbody></table></div></section>`;
+ h+=`<section class="card istmt"><div class="fmaphead"><div><h2>Every log for this team</h2><p class="note">Newest first. Hours stay on the team’s record if the volunteer later leaves.</p></div><button class="btn ghost sm noprint" data-act="csvco" data-id="${esc(id)}">Download CSV</button></div>${L.length?`<ul class="vlist">${L.map(x=>vRow(x,V,{noCo:true})).join('')}</ul>`:'<div class="empty">No volunteer hours logged for this team yet.</div>'}</section>`;
+ h+=`<p class="note ifoot">Generated by ${esc(BRANDS[brandId()].name)} from ${tip?`block #${tip.height} (${esc(tip.hash.slice(0,16))}…)`:'an empty ledger'} on ${esc(dLong(Date.now()))}. Each hour was logged and signed by the volunteer and confirmed by the steward of the cause, and anyone can check both in the Ledger. Volunteer hours are not time credits and are not money.</p>`;
+ return h}
+function companyDlg(id){const m=meM();if(!m){joinDlg();return}const co=id&&N.view.companies[id];
+ openDlg(`<h2>${co?'Edit '+esc(co.name):'Start a company team'}</h2><p class="note">${co?'Changes are signed by you and kept on the ledger.':'A team lets your people count the volunteer hours they give to causes, against a yearly goal, on a public report anyone can check. You become its admin. Colleagues ask to join and an admin lets them in.'}</p>
+ ${co?'':'<label class="f">Company or organisation<input name="name" maxlength="60" placeholder="Your company or organisation"></label>'}
+ <label class="f">About the team (public)<textarea name="desc" maxlength="300">${co?esc(co.desc):''}</textarea></label>
+ <div class="row2"><label class="f">Website (optional)<input name="site" maxlength="80" placeholder="https://" value="${co?esc(co.site):''}"></label><label class="f">Yearly goal, volunteer hours<input name="goal" type="number" min="0" max="100000" step="1" value="${co?co.goal:100}"></label></div>`,
+ async fd=>{const d={desc:fv(fd,'desc'),site:fv(fd,'site'),goal:Math.round(Number(fd.get('goal')))};if(d.site==='https://')d.site='';
+  if(co){d.company=id;const t=await act('CEDIT',d);if(!t)return false;toast('Team updated');return}
+  d.name=fv(fd,'name');const t=await act('COMPANY',d);if(!t)return false;toast('Team started. Share its dashboard so colleagues can ask to join.');setTimeout(()=>{location.hash='#volunteer/co/'+t.id},60)},null,co?'Save':'Start team')}
+function cjoinDlg(id){const co=N.view.companies[id];if(!co)return;if(!meM()){joinDlg();return}
+ confirmDlg('Ask to join '+esc(co.name)+'?','A team admin lets you in. Once you are on the team, hours you log for it appear on its public report.','Ask to join',()=>act('CJOIN',{company:id}).then(t=>{if(!t)return false;toast('Request sent to the team admins')}))}
+function vrecordDlg(){const m=meM();if(!m)return;const V=N.view,B=BRANDS[brandId()],mine=Object.values(V.vlogs).filter(x=>x.by===m.addr).sort((a,b)=>a.day-b.day),ok=mine.filter(x=>x.status==='verified'),by=new Map();
+ ok.forEach(x=>{const y=yearOf(x.day);if(!by.has(y))by.set(y,[]);by.get(y).push(x)});const years=[...by.keys()].sort((a,b)=>b-a),pend=mine.filter(x=>x.status==='pending');
+ openDlg(`<div class="rcpt"><div class="rhead" tabindex="-1"><div class="rbrand">${logo(B.rx)}<b>${esc(B.name)}</b></div><div class="rno"><small>Volunteer record</small><b>${esc(m.name)}</b></div></div>
+ <p class="ramt"><b>${esc(fmt(vsum(ok)))}</b>confirmed volunteer hour${vsum(ok)===1?'':'s'}</p>
+ <p class="note">Hours ${esc(m.name)} logged from this identity (<code>${esc(short(m.addr))}</code>) and each cause’s steward confirmed on the ledger. Issued ${esc(dLong(Date.now()))}.</p>
+ ${years.length?years.map(y=>{const l=by.get(y);return`<h3>${y}: ${esc(fmt(vsum(l)))} h</h3><div class="fscroll"><table class="ftab"><thead><tr><th>Day</th><th>Cause</th><th>What</th><th class="r">Hours</th><th>Confirmed by</th></tr></thead><tbody>${l.map(x=>`<tr><td>${esc(dayTxt(x.day))}</td><td>${esc((V.causes[x.cause]||{}).title||'')}</td><td>${esc(x.task)}</td><td class="r">${esc(fmt(x.hours))}</td><td>${esc(nameOf(x.checker))}</td></tr>`).join('')}</tbody></table></div>`}).join(''):'<div class="empty">No confirmed hours yet.</div>'}
+ ${pend.length?`<p class="note">${esc(fmt(vsum(pend)))} more hour${vsum(pend)===1?' is':'s are'} waiting for a steward and not counted here.</p>`:''}
+ <p class="note rfine">Volunteer hours are time given to a cause directly, in person or online. They are not time credits and are not money. Anyone can check each entry against the ${esc(B.name)} ledger.</p><div class="acts noprint"><button type="button" class="btn ghost sm" data-act="print">Print or save as PDF</button><button type="button" class="btn ghost sm" data-act="csvvol">Download CSV</button></div></div>`,async()=>{},null,'Close',true);
+ {const hd=dlg.querySelector('.rhead');if(hd)hd.focus({preventScroll:true});dlg.scrollTop=0}}
+const VST={verified:'Confirmed',declined:'Declined',pending:'Waiting'},vCsvRows=(L,V)=>L.map(x=>[csvTime(x.day).slice(0,10),nameOf(x.by),(V.causes[x.cause]||{}).title||'',x.task,x.hours,VST[x.status]||x.status,x.checker?nameOf(x.checker):'',x.note||'',x.company&&V.companies[x.company]?V.companies[x.company].name:'',N.state.txIndex[x.id]!=null?N.state.txIndex[x.id]:'waiting',x.ctx&&N.state.txIndex[x.ctx]!=null?N.state.txIndex[x.ctx]:'',x.id]);
+const VCSVH=['Day','Volunteer','Cause','What they did','Hours','Status','Confirmed by','Note','Team','Logged in block','Confirmed in block','Transaction'];
+function csvCompany(id){const V=N.view,co=V.companies[id];if(!co)return;csvDl(fileSlug(co.name)+'-volunteer-hours.csv',[VCSVH,...vCsvRows(Object.values(V.vlogs).filter(x=>x.company===id).sort((a,b)=>a.day-b.day),V)])}
+function csvVolMine(){const m=meM();if(!m)return;const V=N.view;csvDl(fileSlug(m.name)+'-volunteer-hours.csv',[VCSVH,...vCsvRows(Object.values(V.vlogs).filter(x=>x.by===m.addr).sort((a,b)=>a.day-b.day),V)])}
+function causeVol(id,F){const V=N.view,c=V.causes[id],m=meM(),col=F.col[id],L=Object.values(V.vlogs).filter(x=>x.cause===id).sort((a,b)=>b.day-a.day||b.ts-a.ts),ok=L.filter(x=>x.status==='verified'),pend=L.filter(x=>x.status==='pending'),ppl=new Set(ok.map(x=>x.by)),cos=[...new Set(ok.filter(x=>x.company&&V.companies[x.company]).map(x=>x.company))];
+ return`<section class="card ivol" style="--cc:${col}"><div class="fmaphead"><div><h2>Volunteer hours</h2><p class="note">Time people gave this cause themselves, in person or online. Each log is signed by the volunteer and confirmed by ${esc(nameOf(c.steward))}, the steward; the steward’s own hours are confirmed by an endorser. These are counted apart from the hours raised and never change anyone’s balance.</p></div><div class="acts noprint">${m&&c.active?`<button class="btn sm" data-act="vlog" data-cause="${esc(id)}">Log volunteer hours</button>`:''}${L.length?`<button class="btn ghost sm" data-act="csvcvol" data-id="${esc(id)}">Download CSV</button>`:''}</div></div>
+ <div class="kv sm fmkv"><div><b>${esc(fmt(vsum(ok)))} h</b>confirmed</div><div><b>${ppl.size}</b>volunteer${ppl.size===1?'':'s'}</div><div><b>${cos.length}</b>company team${cos.length===1?'':'s'}</div><div><b>${esc(fmt(vsum(pend)))} h</b>waiting</div></div>
+ ${ok.length?`<div class="ichart">${volMonths(ok,F)}</div>`:''}
+ <div class="cols icols"><div><h3>Hours by person</h3>${vBars(personRows(ok,F).slice(0,8),col)}${cos.length?`<p class="note">Company teams: ${cos.map(k=>`<a class="lnk" href="#volunteer/co/${esc(k)}">${esc(V.companies[k].name)}</a> ${esc(fmt(vsum(ok.filter(x=>x.company===k))))} h`).join(' · ')}</p>`:''}</div>
+ <div><h3>Latest logs</h3>${L.length?`<ul class="vlist">${L.slice(0,8).map(x=>vRow(x,V,{noCause:true})).join('')}</ul>${L.length>8?`<p class="note">The latest 8 of ${L.length}. The CSV has them all.</p>`:''}`:'<div class="empty">No volunteer hours logged yet.</div>'}</div></div></section>`}
+function csvCauseVol(id){const V=N.view,c=V.causes[id];if(!c)return;csvDl(fileSlug(c.title)+'-volunteer-hours.csv',[VCSVH,...vCsvRows(Object.values(V.vlogs).filter(x=>x.cause===id).sort((a,b)=>a.day-b.day),V)])}
+function teamAct(kind,id,a){const co=N.view.companies[id];if(!co)return;const nm=esc(nameOf(a)),cn=esc(co.name);
+ if(kind==='admit')return act('CADMIT',{company:id,who:a,ok:true}).then(t=>t&&toast(nameOf(a)+' is on the team'));
+ if(kind==='decline')return act('CADMIT',{company:id,who:a,ok:false}).then(t=>t&&toast('Request declined'));
+ if(kind==='admin')return confirmDlg('Make '+nm+' an admin?',nm+' will be able to let people in, remove members and edit '+cn+'.','Make admin',()=>act('CADMIN',{company:id,who:a}).then(t=>{if(!t)return false;toast(nameOf(a)+' is now an admin')}));
+ if(kind==='remove')return confirmDlg('Remove '+nm+' from '+cn+'?','Hours '+nm+' already logged for the team stay on its record. They can ask to join again.','Remove',()=>act('CREMOVE',{company:id,who:a}).then(t=>{if(!t)return false;toast(nameOf(a)+' was removed')}));
+ if(kind==='leave')return confirmDlg('Leave '+cn+'?','Hours you already logged for the team stay on its record. New hours will not count for it.','Leave team',()=>act('CLEAVE',{company:id}).then(t=>{if(!t)return false;toast('You left '+co.name)}))}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
@@ -1862,7 +2072,7 @@ function viewInbox(){const m=meM();if(!m)return connecting()+'<div class="empty"
 const AL={mark:Date.now(),pushed:new Set(),desktop:null,install:'unavailable',deskPerm:'unavailable',on:store.get('alerts',true)};
 const seenKey=()=>'seen.'+N.mode+'.'+(N.me?N.me.addr:'');
 const ago=ts=>{const s=Math.max(0,(Date.now()-ts)/1000);return s<60?'now':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d'};
-function goFor(t){if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(t.type==='GIVE'||t.type==='GRANT')return'funding/r/'+t.id;if(t.type==='IMPACT')return'funding/c/'+(t.data||{}).cause;if(t.type==='ENDORSE')return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
+function goFor(t){if(t.type==='VLOG'||t.type==='VCHECK')return'volunteer';if(/^C(OMPANY|EDIT|JOIN|ADMIT|LEAVE|ADMIN|REMOVE)$/.test(t.type))return'volunteer/co/'+(t.type==='COMPANY'?t.id:(t.data||{}).company);if(t.type==='KUDOS')return'wallet';if(/^G(ROUP|JOIN|LEAVE|DONE|ISSUE|VOID|CLOSE)$/.test(t.type))return'trades';if(['EVENT','RSVP','UNRSVP','CHECKIN','ECANCEL'].includes(t.type))return'events';if(['PROPOSE','ACCEPT','CANCEL','CONFIRM','FINALIZE','DISPUTE','STATEMENT','SETTLE','AGREE','VOTE','NOTE','AWARD','REPLY'].includes(t.type))return'trades';if(t.type==='BID')return'auctions';if(t.type==='GIVE'||t.type==='GRANT')return'funding/r/'+t.id;if(t.type==='IMPACT')return'funding/c/'+(t.data||{}).cause;if(t.type==='ENDORSE')return'give';if(t.type==='LIST'&&t.data&&t.data.sale)return'sales';if(t.type==='VOUCH')return'wallet';return'market'}
 function notifs(){const me=N.me&&N.me.addr,V=N.view;if(!me||!V.members[me])return[];const out=[],now=Date.now();let n=0;
  const scan=t=>{if(t.from===me)return;const d=t.data||{};
   if(involves(t,me)){out.push({id:t.id,ts:t.ts,text:nameOf(t.from)+' '+describeTx(t),go:goFor(t)});return}
@@ -2031,22 +2241,22 @@ function flagRevDlg(id){openDlg(`<h2>Report this review</h2><p class="note">When
 const isApp=()=>'app' in document.documentElement.dataset;
 function applyLayout(){const r=document.documentElement,small=matchMedia('(max-width: 720px)').matches,l=UI.layout;
  if(l==='site'||(l==='auto'&&!small))delete r.dataset.app;else r.dataset.app=small?'phone':'wide'}
-const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
-function appHead(v){return`<div class="apphead"><h2 class="vt">${v==='funding'&&(subRoute()||{}).k==='c'?'Impact report':TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
+const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',volunteer:'Volunteer hours',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
+function appHead(v){return`<div class="apphead"><h2 class="vt">${v==='funding'&&(subRoute()||{}).k==='c'?'Impact report':v==='volunteer'&&(subRoute()||{}).k==='co'?'Team report':TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
 function setN(v,n){const e=document.querySelector('#appbar [data-v='+v+'] .n');if(e){e.textContent=n>99?'99+':String(n);e.hidden=!n}}
-const SICON={funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
+const SICON={volunteer:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/><path d="M4 20.5l3-3"/></svg>',funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  wallet:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h16v12H3zM3 7l12-3v3M15 13h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
  ledger:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.5h4v5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  guide:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'};
 function moreDlg(){const v=route(),ids=idList();
- const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
+ const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['volunteer','Volunteer hours',SICON.volunteer],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
  openDlg(`<h2>More</h2><div class="sheetgrid">${sec.map(([k,l,i])=>`<button type="button" class="sheetbtn" data-act="go" data-go="${k}" ${v===k?'aria-current="page"':''}>${i}<span>${l}</span></button>`).join('')}</div>
  <h3>Acting as</h3><div class="sheetlist">${ids.map(k=>{const mm=N.view.members[k.addr];return`<button type="button" class="sheetrow" data-act="setme" data-a="${esc(k.addr)}" aria-pressed="${isMe(k.addr)}"><b>${esc(mm?mm.name:(k.label||'Unnamed')+' (not joined)')}</b><small>${mm?esc(sfmt(mm.bal))+' h · reputation '+rep(k.addr).score+' · '+esc(rep(k.addr).tier):'Not joined yet'}${N.demo.includes(k)?' · demo':''}</small></button>`}).join('')}<button type="button" class="sheetrow" data-act="sheetnew"><b>+ New identity</b><small>Make another key in this browser</small></button></div>
  <h3>Ledger</h3><div class="pills">${[['live','Live commons'],['sandbox','Sandbox']].map(([k,l])=>`<button type="button" data-act="sheetmode" data-m="${k}" aria-pressed="${N.mode===k}">${l}</button>`).join('')}</div>
  ${N.fb&&N.mode==='live'?`<h3>Account</h3><div class="acts"><button type="button" class="btn ghost sm" data-act="acct">${signedIn()?'Your account':N.fbUser?'Confirm your email':'Sign in'}</button></div>`:''}
  <h3>Look and layout</h3><div class="acts"><button type="button" class="btn ghost sm" data-act="appearance">Brand, colours and layout</button></div>`,async()=>{},null,'Close',true)}
 function postDlg(){if(!meM()){joinDlg();return}
- const it=[['newlist','New listing','Offer or ask for goods, a service or know-how'],['newauction','Start an auction','Take bids in hours or swaps'],['newsale','Host a yard sale','A pop-up sale with a start and an end'],['newlist','Give something away','Post a free gift','1'],['give','Donate hours','To a member or a cause'],['newcause','Start a cause','Collect hours for people who need help'],['newgroup','Start a group trade','Several people trading in a circle'],['newevent','Host an event','A repair café, skill-share or swap meet']];
+ const it=[['newlist','New listing','Offer or ask for goods, a service or know-how'],['newauction','Start an auction','Take bids in hours or swaps'],['newsale','Host a yard sale','A pop-up sale with a start and an end'],['newlist','Give something away','Post a free gift','1'],['give','Donate hours','To a member or a cause'],['newcause','Start a cause','Collect hours for people who need help'],['vlog','Log volunteer hours','Time you gave a cause, in person or online'],['newcompany','Start a company team','Track your people’s volunteer hours'],['newgroup','Start a group trade','Several people trading in a circle'],['newevent','Host an event','A repair café, skill-share or swap meet']];
  openDlg(`<h2>Post</h2><div class="sheetlist">${it.map(([a,l,s,g])=>`<button type="button" class="sheetrow" data-act="${a}" ${g?'data-gift="1"':''}><b>${l}</b><small>${s}</small></button>`).join('')}</div>`,async()=>{},null,'Close',true)}
 
 // ================= life areas: housing, land, transport, shipping, care, food, tools =================
@@ -2438,7 +2648,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb8.blocks','sb8.pool','sb8.msgs','demo8','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb9.blocks','sb9.pool','sb9.msgs','demo9','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -2451,6 +2661,7 @@ const ACT={
  galpick:(d,el)=>{const im=$('#galmain'),s=el.querySelector('img');if(im&&s)im.src=s.src},
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
  receipt:d=>receiptDlg(d.id),impact:d=>impactUpDlg(d.id),print:()=>window.print(),copylink:async(d,el)=>{await copyText(d.u,'Link');if(el&&el.isConnected){const t=el.textContent;el.textContent='Link copied';setTimeout(()=>{if(el.isConnected)el.textContent=t},1600)}},stmt:()=>stmtDlg(),csvme:()=>csvMine(),csvcause:d=>csvCause(d.id),
+ vlog:d=>vlogDlg(d.cause,d.co),vcheck:d=>vcheckAct(d.id,d.ok==='1'),newcompany:()=>companyDlg(),cedit:d=>companyDlg(d.id),cjoin:d=>cjoinDlg(d.id),cadmit:d=>teamAct(d.ok==='1'?'admit':'decline',d.id,d.a),cadmin:d=>teamAct('admin',d.id,d.a),cremove:d=>teamAct('remove',d.id,d.a),cleave:d=>teamAct('leave',d.id),vrecord:()=>vrecordDlg(),csvvol:()=>csvVolMine(),csvco:d=>csvCompany(d.id),csvcvol:d=>csvCauseVol(d.id),
  give:d=>giveDlg(d.to),trace:d=>traceDlg(d.id),ftable:()=>{UI.fTable=!UI.fTable;render()},newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
  msg:d=>{if(!meM()){joinDlg();return}if(isMe(d.a))return;UI.thread=d.a;UI.msgRef=d.ref||null;if(dlg.open)dlg.close();if(location.hash==='#inbox')render();else location.hash='#inbox';setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},80)},
  thread:d=>{UI.thread=d.a;UI.msgRef=null;render();setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},30)},newmsg:()=>newMsgDlg(),clearref:()=>{UI.msgRef=null;render()},
@@ -2501,7 +2712,7 @@ let prePrint=null;
 window.addEventListener('beforeprint',()=>{const r=document.documentElement;prePrint={mode:r.dataset.mode||null};r.dataset.mode='light'});
 window.addEventListener('afterprint',()=>{if(!prePrint)return;const r=document.documentElement;if(prePrint.mode)r.dataset.mode=prePrint.mode;else delete r.dataset.mode;prePrint=null});
 window.addEventListener('hashchange',e=>{render();const nav=document.querySelector('nav.tabs'),s=subRoute();
- if((s&&s.k==='c')||/#funding\/c\//.test(e.oldURL||''))window.scrollTo({top:Math.max(0,document.querySelector('main').offsetTop-nav.offsetHeight)});
+ if((s&&(s.k==='c'||s.k==='co'))||/#(funding\/c|volunteer\/co)\//.test(e.oldURL||''))window.scrollTo({top:Math.max(0,document.querySelector('main').offsetTop-nav.offsetHeight)});
  else window.scrollTo({top:Math.min(window.scrollY,nav.offsetTop)})});
 setInterval(()=>{const v=route(),a=document.activeElement;if(!dlg.open&&['auctions','sales','funding'].includes(v)&&!(a&&a.matches&&a.matches('input,textarea,select')))render()},10000);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>NET.api&&NET.api.refreshColors());
