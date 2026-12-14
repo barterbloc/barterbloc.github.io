@@ -645,3 +645,31 @@ a.btn{display:inline-flex;align-items:center;justify-content:center;text-decorat
 .ibars.vstk li{grid-template-columns:minmax(0,1fr) auto}.ibars.vstk li>i{grid-column:1/-1;grid-row:2}.ibars.vstk small{grid-row:3}
 @media (max-width:520px){.vrow{grid-template-columns:auto minmax(0,1fr)}.vst{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap}}
 @media print{.vb,.cobar,.coav,.vtodo{print-color-adjust:exact;-webkit-print-color-adjust:exact}.vbtns{display:none}}
+/* avatars and the 3D market square */
+svg.avatar{display:block;border-radius:50%;flex:none}
+.pav.av{padding:0;overflow:hidden;background:none;border:2px solid var(--card);box-shadow:0 0 0 1px var(--line)}.pav.av svg{width:100%;height:100%}
+.phead{display:flex;align-items:center;gap:14px;margin-bottom:8px;flex-wrap:wrap}.phead h2{margin:0}.phead .btn{margin-left:auto}
+.pchead svg.avatar{box-shadow:0 0 0 1px var(--line)}
+.sqcard{margin-bottom:20px}.sqhead{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}.sqhead h2{margin:0}.sqhead .note{max-width:72ch;margin:4px 0 0}
+.fig.sqfig{min-height:0;height:420px;margin-top:12px;background:radial-gradient(ellipse at 50% 38%,var(--card),var(--bg) 78%)}
+.fig.sqfig>canvas{touch-action:pan-y}
+.sqempty{position:absolute;left:12px;top:12px;margin:0;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600;pointer-events:none}
+.sqcard .legend{margin-bottom:0}.sqoff{margin:0 0 12px}
+@media (max-width:600px){.fig.sqfig{height:300px}.fig.sqfig .zoom{flex-direction:row;right:8px;bottom:8px;gap:4px}.fig.sqfig .zoom button{width:32px;height:32px}}
+[data-app=phone] .fig.sqfig{height:300px}[data-app=phone] .fig.sqfig .zoom{flex-direction:row;right:8px;bottom:8px;gap:4px}[data-app=phone] .fig.sqfig .zoom button{width:32px;height:32px}
+.avpick{border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px 14px;margin:12px 0 0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:start}
+.avpick legend{font-weight:700;padding:0 4px}
+.avprev svg{width:88px;height:88px;box-shadow:0 0 0 1px var(--line)}
+.avopts{display:flex;flex-direction:column;gap:9px;min-width:0}
+.avrow{display:grid;grid-template-columns:5.4em minmax(0,1fr);gap:10px;align-items:center;font-size:13.5px}.avrow>span{color:var(--mut);font-weight:600}.avctl{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;min-width:0}
+.avrow select{width:auto;min-width:8.5em;padding-top:6px;padding-bottom:6px}
+.avsw{display:flex;flex-wrap:wrap;gap:7px}
+.avsw label{position:relative;cursor:pointer;display:block}
+.avsw input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.avsw i{display:block;width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
+.avsw input:checked+i{outline:2.5px solid var(--ink);outline-offset:2px}
+.avsw input:focus-visible+i{outline:2.5px solid var(--sea);outline-offset:3px}
+@media (max-width:520px){.avpick{grid-template-columns:1fr}.avprev{justify-self:center}.avrow{grid-template-columns:1fr;gap:4px}}
+h3.bcat{margin:20px 0 10px;font-size:13px;color:var(--mut);text-transform:uppercase;letter-spacing:.07em}
+.lbteams{margin-top:20px}.lbteams h2{margin:0}
+@media print{.sqcard{display:none}}

@@ -13,7 +13,10 @@ A global barter marketplace where people trade goods, services and knowledge for
 - **Impact reports:** each cause has a printable, shareable report (`#funding/c/<cause>`) with its progress, a chart of hours raised and granted, who was helped and why, who gave, the checks anyone can repeat and the full statement as a table or CSV. Stewards post signed impact updates, with an optional count of people reached; the report marks those figures as reported by the steward, because the ledger can check hours but not words.
 - **Volunteer hours tracker:** members log time they gave a cause, in person or online (`#volunteer`). The cause's steward confirms each log on the ledger; the steward's own hours are confirmed by an endorser. Every impact report shows the cause's volunteer hours by month and by person. Volunteer hours never change anyone's time balance.
 - **Company teams:** a company or organisation starts a team, sets a yearly goal and lets colleagues in. Hours its members log for the team appear on a printable, shareable team report (`#volunteer/co/<team>`) with progress against the goal, hours by month, cause and person, and a CSV export.
-- **Leaderboard and badges:** six boards with fair-play limits and monthly seasons, plus 18 achievement badges with bronze, silver and gold levels.
+- **Leaderboard and badges:** seven boards with fair-play limits and monthly seasons, plus 22 achievement badges with bronze, silver and gold levels.
+- **Volunteer badges and board:** a Volunteer hours board (only steward-confirmed hours count, at most 10 h per cause per period), a ranking of company teams, and four badges: Volunteer, Good neighbour, Team player and Verifier.
+- **Personal avatars:** every member gets an avatar worked out from their address and can design their own (skin, hair, outfit, extras, backdrop). The choice is a seven-digit code signed onto the ledger, and the avatar shows on the leaderboard, profiles and in the market square.
+- **3D market square:** the top of the Market page shows members as their avatars around four stalls (goods, services, knowledge, gifts) and the ledger in the middle. Recent trades play out as two people meeting and handing parcels across, coloured by what changed hands. Drag to turn, click a person for their profile or a stall for its listings. It pauses off screen and stays still for people who prefer reduced motion.
 - **Network view:** a 3D map of who traded what with whom.
 - **Design:** four brand identities, light, dark and high-contrast modes, and a phone-app layout.
 
@@ -81,4 +84,5 @@ Then open http://localhost:8000.
 | `database.rules.json` | Security rules for the Firebase Realtime Database |
 | `app.css` | Styles for all brands and colour modes |
 | `net3d.js` | The 3D network view |
+| `market3d.js` | The 3D market square with avatars |
 | `thumb.png` | Preview image |

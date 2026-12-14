@@ -113,6 +113,7 @@ async function verifyTx(tx){
 
 // ================= the rules every node enforces =================
 const emptyState=()=>({members:{},listings:{},trades:{},causes:{},sales:{},reviews:{},groups:{},events:{},vlogs:{},companies:{},flows:[],txIndex:{},order:0,stats:{hours:0,swaps:0,kudos:0,knowledge:0,trades:0,disputes:0,resolved:0,donated:0,granted:0,bids:0,auctions:0,groups:0,events:0,checkins:0,vhours:0}});
+const AVRE=/^[0-5][0-6][0-5][0-3][0-7][0-4][0-7]$/;
 const str=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.length<=max;
 const opt=(v,max)=>v==null||str(v,0,max);
 const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
@@ -129,7 +130,8 @@ const saleState=(s,now)=>now<s.start?'soon':now<=s.end?'live':'ended';
 function profileFields(d){
  if(!opt(d.bio,280)||!opt(d.where,60)||!opt(d.langs,80))fail('A profile field is too long');
  if(d.country!=null&&d.country!==''&&!COUNTRY_SET.has(d.country))fail('Unknown country');
- return{bio:clean(d.bio,280),where:clean(d.where,60),langs:clean(d.langs,80),country:d.country||'',skills:skillsOf(d.skills),learn:skillsOf(d.learn),noboard:d.noboard===true}}
+ if(d.av!=null&&d.av!==''&&!(typeof d.av==='string'&&AVRE.test(d.av)))fail('Unknown avatar');
+ return{bio:clean(d.bio,280),where:clean(d.where,60),langs:clean(d.langs,80),country:d.country||'',skills:skillsOf(d.skills),learn:skillsOf(d.learn),noboard:d.noboard===true,...(d.av!=null?{av:d.av||''}:{})}}
 function checkCredit(S,T){const n=net(T),p=S.members[T.provider],r=S.members[T.receiver];
  if(r.bal-n< -limitOf(r)-1e-9)fail(r.name+' would pass their −'+limitOf(r)+' h credit limit');
  if(p.bal+n< -limitOf(p)-1e-9)fail(p.name+' would pass their −'+limitOf(p)+' h credit limit')}
@@ -420,7 +422,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo9',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo10',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -495,14 +497,14 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb9.'+k,null)||[];
+ const load=k=>store.get('sb10.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb9.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb9.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb9.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb10.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb10.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb10.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb9.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb10.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
@@ -606,7 +608,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb9.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb10.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','sb9.blocks','sb9.pool','sb9.msgs','demo9','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -646,10 +648,10 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo9',K);
+ N.demo=K;store.set('demo10',K);
  const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
- for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],agreed:GUIDE});
+ for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],av:['5622601','0131326','3300414','2213700','1400242','1322035'][i],agreed:GUIDE});
  for(let i=0;i<6;i++){await add(K[i],'VOUCH',{to:K[(i+1)%6].addr});await add(K[i],'VOUCH',{to:K[(i+2)%6].addr})}
  const L=(k,kind,pillar,reach,title,desc,hours,wants,where)=>add(k,'LIST',{kind,pillar,reach,title,desc,hours,wants,where});
  await L(am,'offer','knowledge','remote','Soil and composting consultation','A video call to look at your soil, bins and beds, with a written plan afterwards.',1,'Website help, Spanish practice','Video call');
@@ -747,9 +749,9 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo9',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo10',N.demo);
  const [lu,wa,ha,om]=K2;
- for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],agreed:GUIDE});
+ for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],av:['3102103','5503211','1101716','3003307'][i],agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
  const LU=await L(lu,'offer','knowledge','remote','Woodworking basics on video','Choosing wood, sharpening a chisel and cutting your first joint.',1,'Spanish practice, photos','Video call');
  const WA=await L(wa,'offer','knowledge','remote','First aid for families','Burns, choking, cuts and when to call for help. One hour on video, any time zone.',1,'Website help, bread','Video call');
@@ -885,6 +887,7 @@ function render(){
  const need=needsMe().length+juryDuty().length+groupNeeds().length;setN('trades',need);const mb=$('#moreBtn');if(mb)mb.setAttribute('aria-pressed',!['market','trades','inbox'].includes(v));$('#tabs a[data-v=trades]').innerHTML='My trades'+(need?`<span class="n">${need}</span>`:'');
  $('#main').innerHTML=(isApp()?appHead(v):'')+VIEWS[v]();
  if(v==='network')mountNet();
+ if(v==='market')mountSquare();
  if(v==='inbox'){const el=$('#msgs');if(el)el.scrollTop=el.scrollHeight}
  updateBadges();
  if(v==='funding')openFromHash();
@@ -952,6 +955,7 @@ const VIEWS={
  market(){
   const V=N.view,m=meM();let h=connecting();
   if(!m&&!(N.mode==='live'&&!N.db))h+=`<section class="card join"><div><h2>Join this commons</h2><p>${N.mode==='sandbox'?'Create your own member, or pick a demo neighbour from the menu at the top to act as them.':N.fb&&!FB_AUTH?'Accounts are not switched on for this site yet, so the live commons is read-only for now. You can try everything in the sandbox meanwhile.':N.fb&&!signedIn()?'Sign in with Google or an email address, then pick a name. You get a key pair made in this browser, and your private key never leaves it.':'Pick a name and you get a key pair made in this browser. Your private key never leaves it.'}</p></div><div class="acts">${N.mode==='live'&&N.fb&&!FB_AUTH?'<button class="btn" data-act="mode" data-m="sandbox">Open the sandbox</button>':N.mode==='live'&&N.fb&&!signedIn()?'<button class="btn" data-act="join">Sign in to join</button>':'<button class="btn" data-act="join">Create my membership</button>'+(N.mode==='live'&&N.fb?'<button class="btn ghost" data-act="cloudload">Restore from my account</button>':'')}</div></section>`+pillarsCard();
+  h+=squareCard();
   if(m){const ms=matches(V,N.me.addr);if(ms.length)h+=`<h2>Barter matches for you</h2><div class="mrow">${ms.map(x=>`<div class="match ${x.two?'two':''}"><b>${esc(x.L.title)}</b><small>${esc(x.why)} · ${esc(nameOf(x.L.owner))}</small><button class="btn sm ${x.two?'':'sea'}" data-act="propose" data-id="${esc(x.L.id)}">${x.L.kind==='offer'?'Propose a trade':'Offer to help'}</button></div>`).join('')}</div>`}
   const q=UI.q.toLowerCase(),myC=m&&m.country;
   let list=Object.values(V.listings).filter(L=>{if(!L.active)return false;if(UI.sector&&L.sector!==UI.sector)return false;if(L.auction&&Date.now()>L.auction.ends)return false;if(!saleOk(L,V))return false;if(L.hidden&&!UI.showHidden)return false;const o=V.members[L.owner]||{};
@@ -1002,7 +1006,7 @@ const VIEWS={
   ${Object.keys(m.tags).length?`<p style="margin-top:14px">${Object.entries(m.tags).sort((a,b)=>b[1]-a[1]).map(([t,n])=>`<span class="badge">${esc(t)} × ${n}</span>`).join(' ')}</p>`:''}
   ${m.vouches?`<p class="note">Vouched for by ${Object.keys(m.vouchedBy).map(x=>esc(nameOf(x))).join(', ')}.</p>`:''}`:'<p><button class="btn" data-act="join">Join with this identity</button></p>'}
   </section>
-  <section class="card"><h2>${esc(m?m.name:k.label||'Unnamed identity')}</h2>${m?`<p>${esc(m.bio)||'<span class="note">No bio yet.</span>'}</p><p class="note">${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''}${m.skills.length?' · '+m.skills.map(esc).join(', '):''}</p><p><button class="btn ghost sm" data-act="profile">Edit profile</button></p>`:''}
+  <section class="card"><div class="phead">${m?avatarOf(k.addr,56):''}<h2>${esc(m?m.name:k.label||'Unnamed identity')}</h2>${m&&k.addr===(N.me&&N.me.addr)?'<button class="btn ghost sm" data-act="avatar">Change avatar</button>':''}</div>${m?`<p>${esc(m.bio)||'<span class="note">No bio yet.</span>'}</p><p class="note">${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''}${m.skills.length?' · '+m.skills.map(esc).join(', '):''}</p><p><button class="btn ghost sm" data-act="profile">Edit profile</button></p>`:''}
   <p class="note">Address</p><p class="addr">${esc(k.addr)}</p>
   <h3 style="margin-top:14px">Keep your key safe</h3>
   <p class="note">Your private key lives only in this browser. Anyone holding it can act as you, and nobody can recover it for you.</p>
@@ -1098,7 +1102,7 @@ const feedList=items=>items.length?`<ul class="feed">${items.map(({t,h})=>`<li><
 function blockRow(b){return`<details class="bk" id="blk${b.height}"><summary><b>#${b.height}</b><span>${b.txs.length} transaction${b.txs.length>1?'s':''}</span><span class="note">${esc(when(b.ts))} · sealed by ${esc(nameOf(b.miner))}</span><code class="addr">${esc(b.hash.slice(0,16))}…</code></summary>
  <div class="in"><p class="addr">hash ${esc(b.hash)}<br>prev ${esc(b.prev)}<br>nonce ${b.nonce}</p><div class="scroll"><table><tbody>${b.txs.map(t=>`<tr><td>${esc(t.type)}</td><td>${esc(nameOf(t.from))} ${esc(describeTx(t))}</td><td class="addr">${esc(t.id.slice(0,10))}</td></tr>`).join('')}</tbody></table></div></div></details>`}
 function canVouch(m){const me=meM();return me&&m.addr!==me.addr&&!m.vouchedBy[me.addr]&&(me.done>=1||me.n<=10)&&me.vouchGiven<10}
-function personCard(m){const R=rep(m.addr);return`<div class="card"><div class="pchead">${ring(R.score,52)}<div><h3>${esc(m.name)} ${isMe(m.addr)?'<span class="badge">you</span>':''}</h3><p class="note">${m.revN?starsHTML(Math.round(m.revSum/m.revN))+' '+(m.revSum/m.revN).toFixed(1)+' · '+m.revN+' review'+(m.revN>1?'s':''):'No reviews yet'}</p></div></div><p>${esc(m.bio)}</p><p>${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''}</p>${m.skills.length?`<p><b>Teaches</b> ${m.skills.map(esc).join(', ')}</p>`:''}${(m.learn||[]).length?`<p><b>Wants to learn</b> ${m.learn.map(esc).join(', ')}</p>`:''}
+function personCard(m){const R=rep(m.addr);return`<div class="card"><div class="pchead">${avatarOf(m.addr,52)}${ring(R.score,52)}<div><h3>${esc(m.name)} ${isMe(m.addr)?'<span class="badge">you</span>':''}</h3><p class="note">${m.revN?starsHTML(Math.round(m.revSum/m.revN))+' '+(m.revSum/m.revN).toFixed(1)+' · '+m.revN+' review'+(m.revN>1?'s':''):'No reviews yet'}</p></div></div><p>${esc(m.bio)}</p><p>${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''}</p>${m.skills.length?`<p><b>Teaches</b> ${m.skills.map(esc).join(', ')}</p>`:''}${(m.learn||[]).length?`<p><b>Wants to learn</b> ${m.learn.map(esc).join(', ')}</p>`:''}
  <p style="margin-top:8px">${badges(m)} <span class="badge">${m.done} trade${m.done===1?'':'s'}</span> <span class="badge">${esc(fmt(m.knowledge))} h taught</span> <span class="badge">${esc(sfmt(m.bal))} h</span></p>${leadBadge(m.addr)||medalsRow(m.addr)?`<p class="mline">${leadBadge(m.addr)}${medalsRow(m.addr,6,24)}</p>`:''}
  ${Object.keys(m.tags).length?`<p>${Object.entries(m.tags).map(([t,n])=>esc(t)+' × '+n).join(' · ')}</p>`:''}
  <div class="acts"><button class="btn ghost sm" data-act="person" data-a="${esc(m.addr)}">Profile and log</button>${meM()&&!isMe(m.addr)?`<button class="btn ghost sm" data-act="msg" data-a="${esc(m.addr)}">Message</button>`:''}${canVouch(m)?`<button class="btn sea sm" data-act="vouch" data-a="${esc(m.addr)}">Vouch</button>`:''}</div></div>`}
@@ -1233,7 +1237,7 @@ function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
  <h2 id="g-events">Events</h2>
  <ul><li>Any member can host a repair café, skill-share, swap meet, workshop, class, potluck, clean-up or meetup, in person or online, lasting up to 3 days.</li><li>Members save a place. When an event is full, new replies join a waitlist and move up automatically when someone cancels.</li><li>A place can be free or cost up to 8 hours, paid to the host or to a cause when you check in. Check-in opens an hour before the start and closes a day after the end.</li><li>Hosting an event people attend, and attending one, both add to your community score.</li></ul>
  <h2 id="g-leaders">Leaderboard and badges</h2>
- <ul><li>The leaderboard has six boards: most trades, hours given, top teachers, most generous, community and reputation. You can look at the last 7 days, this month or all time, for everyone, one country or one life area.</li><li>Fair play: only ${FAIR_T} trades and ${FAIR_H} hours with the same partner count on a board in each period, so two accounts trading back and forth cannot climb. Members appear once they have completed trades with ${BOARD_MIN} different people.</li><li>Seasons follow calendar months in UTC. Number 1 on a board when the month ends earns the Monthly champion badge, and the top 3 earn a Podium badge.</li><li>Badges have bronze, silver and gold levels for trading, giving time, teaching, partners, countries, life areas, swaps, group trades, five-star reviews, reliability, generosity, jury votes, hosting, attending events and vouches. The first ${FOUNDERS} members get a Founding member badge.</li><li>Every browser works out ranks and badges from the ledger. Nobody can buy, give or remove them, and a badge is never taken away.</li><li>If you would rather not appear on leaderboards, untick “Show me on leaderboards” in Edit profile. Your trades stay on the ledger and you keep your badges.</li></ul>
+ <ul><li>The leaderboard has seven boards: most trades, hours given, top teachers, most generous, volunteer hours, community and reputation. You can look at the last 7 days, this month or all time, for everyone, one country or one life area.</li><li>Fair play: only ${FAIR_T} trades and ${FAIR_H} hours with the same partner count on a board in each period, so two accounts trading back and forth cannot climb. Members appear once they have completed trades with ${BOARD_MIN} different people.</li><li>Seasons follow calendar months in UTC. Number 1 on a board when the month ends earns the Monthly champion badge, and the top 3 earn a Podium badge.</li><li>Badges have bronze, silver and gold levels for trading, giving time, teaching, partners, countries, life areas, swaps, group trades, five-star reviews, reliability, generosity, jury votes, hosting, attending events and vouches. The first ${FOUNDERS} members get a Founding member badge.</li><li>Every browser works out ranks and badges from the ledger. Nobody can buy, give or remove them, and a badge is never taken away.</li><li>If you would rather not appear on leaderboards, untick “Show me on leaderboards” in Edit profile. Your trades stay on the ledger and you keep your badges.</li></ul>
  <h2 id="g-msg">Messages and alerts</h2>
  <ul><li>Message any member from a listing, a trade, a yard sale, a cause or their profile. Each message is encrypted in your browser with a key only you and the other person can work out, then signed. Messages stay off the ledger, so they never become public.</li><li>The bell counts what needs you: proposals, bids, being outbid, gifts, grants, disputes, jury calls and new messages.</li><li>For system notifications, install ${esc(B.name)} as a desktop app from the Claude desktop app and turn notifications on from the bell. Browsers that allow it can also notify you while the page is in the background.</li></ul>
  <h2 id="g-give">Giving and causes</h2>
@@ -1323,7 +1327,7 @@ function kudosDlg(id){const T=N.view.trades[id];if(!T||!N.me)return;const o=othe
  <label class="f">Your review<textarea name="note" maxlength="600" placeholder="What went well? What could be better?"></textarea></label>`,
  async fd=>{const st=Number(fd.get('stars'));if(!st)throw new Error('Pick a star rating');const tx=await act('KUDOS',{trade:id,stars:st,tags:fd.getAll('tags').map(String),note:fv(fd,'note')});if(!tx)return false;toast('Review posted')},null,'Post review')}
 function profileDlg(){const m=meM();openDlg(`<h2>Edit profile</h2><div class="row2"><label class="f">Country<select name="country">${countryOpts(m.country,'Choose…')}</select></label><label class="f">Town or area<input name="where" maxlength="60" value="${esc(m.where)}"></label></div>
- <div class="row2"><label class="f">Languages<input name="langs" maxlength="80" value="${esc(m.langs)}"></label><label class="f">Skills<input name="skills" value="${esc(m.skills.join(', '))}"></label></div><label class="f">Want to learn<input name="learn" value="${esc((m.learn||[]).join(', '))}"></label><label class="f">About you<textarea name="bio" maxlength="280">${esc(m.bio)}</textarea></label><label class="chk"><input type="checkbox" name="board" ${m.noboard?'':'checked'}> Show me on leaderboards</label>`,
+ <div class="row2"><label class="f">Languages<input name="langs" maxlength="80" value="${esc(m.langs)}"></label><label class="f">Skills<input name="skills" value="${esc(m.skills.join(', '))}"></label></div><label class="f">Want to learn<input name="learn" value="${esc((m.learn||[]).join(', '))}"></label><label class="f">About you<textarea name="bio" maxlength="280">${esc(m.bio)}</textarea></label><label class="chk"><input type="checkbox" name="board" ${m.noboard?'':'checked'}> Show me on leaderboards</label><p class="note"><button type="button" class="lnk" data-act="avatar">Design your avatar</button></p>`,
  async fd=>{const tx=await act('PROFILE',{country:fv(fd,'country'),where:fv(fd,'where'),langs:fv(fd,'langs'),bio:fv(fd,'bio'),skills:fv(fd,'skills').split(','),learn:fv(fd,'learn').split(','),noboard:fd.get('board')!=='on'});if(!tx)return false})}
 function disputeDlg(id){const T=N.view.trades[id];if(!T)return;
  openDlg(`<h2>Report a problem</h2><p class="note">Opening a dispute freezes this trade. You both write statements and can settle by agreement. If you cannot agree, up to ${JURY} members outside the trade vote on full value, half value or void.</p>
@@ -1352,7 +1356,7 @@ function pasteLedgerDlg(){openDlg(`<h2>Import blocks</h2><p class="note">Paste l
  const before=N.best.length;ingestBlocks(arr);await resolve();for(const b of N.best)if(arr.some(x=>x&&x.hash===b.hash))N.storeImpl.putBlock(b).catch(()=>{});render();toast(`Chain height ${before} → ${N.best.length}`)},null,'Import')}
 function personDlg(addr){const m=N.view.members[addr];if(!m)return;const L=Object.values(N.view.listings).filter(l=>l.owner===addr&&l.active&&!l.hidden);
  const K=Object.values(N.view.trades).filter(t=>t.status==='completed'&&(t.provider===addr||t.receiver===addr)).flatMap(t=>Object.entries(t.kudos).filter(([f])=>f!==addr).map(([f,k])=>({f,k})));
- openDlg(`<h2>${esc(m.name)}</h2><p>${esc(m.bio)}</p><p class="note">${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''} · member since ${esc(new Date(m.joined).toLocaleDateString())}</p>
+ openDlg(`<div class="phead">${avatarOf(addr,64)}<h2>${esc(m.name)}</h2></div><p>${esc(m.bio)}</p><p class="note">${esc([m.where,regionName(m.country)].filter(Boolean).join(', '))}${m.langs?' · speaks '+esc(m.langs):''} · member since ${esc(new Date(m.joined).toLocaleDateString())}</p>
  <p>${badges(m)} <span class="badge">${m.done} trade${m.done===1?'':'s'}</span> <span class="badge">${esc(fmt(m.knowledge))} h taught</span> <span class="badge">${m.disputes} disputes</span> <span class="badge">${m.jury} jury votes</span></p>
  <h3>Active listings</h3>${L.length?'<ul>'+L.map(l=>`<li>${l.kind==='offer'?'Offers':'Needs'}: ${esc(l.title)} · ${esc(fmt(l.hours))} h</li>`).join('')+'</ul>':'<p class="note">None.</p>'}
  ${repSection(addr,false,'inset')}${badgesSection(addr,false,'inset')}${reviewsSection(addr,false,'inset')}
@@ -2004,6 +2008,108 @@ function teamAct(kind,id,a){const co=N.view.companies[id];if(!co)return;const nm
  if(kind==='admin')return confirmDlg('Make '+nm+' an admin?',nm+' will be able to let people in, remove members and edit '+cn+'.','Make admin',()=>act('CADMIN',{company:id,who:a}).then(t=>{if(!t)return false;toast(nameOf(a)+' is now an admin')}));
  if(kind==='remove')return confirmDlg('Remove '+nm+' from '+cn+'?','Hours '+nm+' already logged for the team stay on its record. They can ask to join again.','Remove',()=>act('CREMOVE',{company:id,who:a}).then(t=>{if(!t)return false;toast(nameOf(a)+' was removed')}));
  if(kind==='leave')return confirmDlg('Leave '+cn+'?','Hours you already logged for the team stay on its record. New hours will not count for it.','Leave team',()=>act('CLEAVE',{company:id}).then(t=>{if(!t)return false;toast('You left '+co.name)}))}
+// ================= personal avatars =================
+// A member's avatar is seven digits on the ledger: skin, hair style, hair colour, outfit, outfit colour, accessory, background.
+// Members who never chose one get one worked out from their address, so everybody has a face from the start.
+const AVP={skin:['#f7d7bc','#eab991','#cf9468','#a8704a','#7c4c2e','#52321f'],hair:['#1f1b1a','#4b2f20','#8f3e1d','#d9ac5c','#bdb7af','#2a9d8f'],
+ wear:['#e4572e','#f2a541','#2a9d8f','#3d5a80','#8e5ad6','#d64c8a','#4c956c','#2b2d42'],bg:['#ffd6a5','#caffbf','#9bf6ff','#bdb2ff','#ffc6ff','#fdffb6','#a0c4ff','#ffadad'],
+ hairN:['Shaved','Short','Curly','Long','Bun','Afro','Head wrap'],wearN:['T-shirt','Hoodie','Apron','Jacket'],accN:['None','Glasses','Cap','Flower','Headphones'],
+ skinN:['Very light','Light','Medium light','Medium','Medium dark','Dark'],hairCN:['Black','Dark brown','Auburn','Blond','Grey','Teal'],
+ wearCN:['Tomato','Marigold','Teal','Navy','Violet','Magenta','Green','Charcoal'],bgN:['Peach','Mint','Sky','Lavender','Pink','Lemon','Blue','Rose']};
+const AV_LEN=[6,7,6,4,8,5,8];
+const avDefault=a=>{const h=String(a).replace(/^bb/,'')+'0000000000000000';return AV_LEN.map((n,i)=>parseInt(h.slice(i*2,i*2+2),16)%n).join('')};
+const avCode=a=>{const m=N.view.members[a],s=m&&m.av;return s&&AVRE.test(s)?s:avDefault(a)};
+const avParse=s=>({sk:+s[0],hs:+s[1],hc:+s[2],ws:+s[3],wc:+s[4],ac:+s[5],bg:+s[6]});
+// The head and its hair, in a 64-unit box with the face centred at (32,28).
+function avHead(v){const S=AVP.skin[v.sk],Hc=AVP.hair[v.hc],Wc=AVP.wear[v.wc],wrap=AVP.wear[(v.hc+3)%8],ink='#2b2b2b';let back='',front='';
+ if(v.hs===2)back=[[20,22,6],[26,15,6],[34,13,6],[42,16,6],[45,24,5],[19,29,5]].map(([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${Hc}"/>`).join('');
+ if(v.hs===3)back=`<path d="M17 30Q17 12 32 12Q47 12 47 30L48 47Q40 45 32 45Q24 45 16 47Z" fill="${Hc}"/>`;
+ if(v.hs===4)back=`<circle cx="32" cy="10" r="6" fill="${Hc}"/>`;
+ if(v.hs===5)back=`<circle cx="32" cy="25" r="17" fill="${Hc}"/>`;
+ front=[`<path d="M21 25Q22 14.5 32 14.5Q42 14.5 43 25Q38 19 32 19Q26 19 21 25Z" fill="${Hc}" opacity=".55"/>`,
+  `<path d="M20.5 27Q19.5 13 32 13Q45 13 43.5 27Q41 19.5 33 19Q29 22 20.5 27Z" fill="${Hc}"/>`,
+  [[25,18,4.5],[31,16.5,4.5],[37,17,4.5],[41.5,21,3.8],[22,22,3.8]].map(([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${Hc}"/>`).join(''),
+  `<path d="M20.5 28Q20 13 32 13Q44 13 43.5 28Q40 18 32 18.5Q24 18 20.5 28Z" fill="${Hc}"/>`,
+  `<path d="M20.5 26Q21 14 32 14Q43 14 43.5 26Q38 18.5 32 18.5Q26 18.5 20.5 26Z" fill="${Hc}"/>`,
+  `<path d="M21 24Q32 12 43 24Q38 19 32 19Q26 19 21 24Z" fill="${Hc}"/>`,
+  `<path d="M19.5 27Q18 11 32 11Q46 11 44.5 27Q40 20 32 20Q24 20 19.5 27Z" fill="${wrap}"/><circle cx="41.5" cy="12.5" r="4" fill="${wrap}"/>`][v.hs];
+ const acc=['',`<g fill="none" stroke="${ink}" stroke-width="1.3"><circle cx="27.5" cy="29" r="3.6"/><circle cx="36.5" cy="29" r="3.6"/><path d="M31.1 29h1.8"/></g>`,
+  `<path d="M20 24Q21 12 32 12Q43 12 44 24Z" fill="${Wc}"/><path d="M31 23Q43 20.5 51 25Q43 25.6 31 25Z" fill="${Wc}" opacity=".8"/>`,
+  `<g transform="translate(41 17)">${[0,72,144,216,288].map(a=>`<circle cx="${(2.4*Math.cos(a*Math.PI/180)).toFixed(2)}" cy="${(2.4*Math.sin(a*Math.PI/180)).toFixed(2)}" r="2.2" fill="#ff7aa2"/>`).join('')}<circle r="1.4" fill="#ffd166"/></g>`,
+  `<path d="M19 28Q19 11 32 11Q45 11 45 28" fill="none" stroke="#2b2d42" stroke-width="2.6"/><rect x="16.5" y="25" width="5" height="9" rx="2" fill="#2b2d42"/><rect x="42.5" y="25" width="5" height="9" rx="2" fill="#2b2d42"/>`][v.ac];
+ return back+`<rect x="28" y="37" width="8" height="10" rx="3" fill="${S}"/><ellipse cx="32" cy="39.5" rx="5.5" ry="2" fill="#000" opacity=".14"/>
+ <circle cx="20.8" cy="29.5" r="2.4" fill="${S}"/><circle cx="43.2" cy="29.5" r="2.4" fill="${S}"/><ellipse cx="32" cy="28" rx="11" ry="12.5" fill="${S}"/>
+ <circle cx="28" cy="29" r="1.4" fill="${ink}"/><circle cx="36" cy="29" r="1.4" fill="${ink}"/><path d="M28.5 34Q32 36.8 35.5 34" fill="none" stroke="${ink}" stroke-width="1.3" stroke-linecap="round"/>`+front+acc}
+function avTorso(v,full){const S=AVP.skin[v.sk],Wc=AVP.wear[v.wc];
+ if(!full){const det=[`<path d="M27 45.5Q32 51 37 45.5" fill="${S}"/>`,`<path d="M22 46Q32 55 42 46" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="2"/><path d="M29.5 50v6M34.5 50v6" stroke="#fff" stroke-opacity=".8" stroke-width="1.2"/>`,
+  `<path d="M24 53h16v11H24z" fill="#fff" opacity=".85"/><path d="M24 53l-2-7M40 53l2-7" stroke="#fff" stroke-opacity=".85" stroke-width="1.5"/>`,`<path d="M28 45.5L32 57L36 45.5Z" fill="#f4f4f4"/><path d="M28 45.5L32 57L25 50ZM36 45.5L32 57L39 50Z" fill="#000" opacity=".18"/>`][v.ws];
+  return`<path d="M10 64Q12 47 32 45Q52 47 54 64Z" fill="${Wc}"/>`+det}
+ // full figure in a 40 by 80 box: legs, arms, body, then the head scaled into place
+ const det=[`<path d="M17 21.5Q20 25 23 21.5" fill="${S}"/>`,`<path d="M13 22Q20 28 27 22" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="1.5"/>`,
+  `<path d="M13.5 30h13v21h-13z" fill="#fff" opacity=".85"/>`,`<path d="M17.5 21L20 32L22.5 21Z" fill="#f4f4f4"/><path d="M17.5 21L20 32L14.5 25ZM22.5 21L20 32L25.5 25Z" fill="#000" opacity=".18"/>`][v.ws];
+ return`<rect x="13" y="49" width="6" height="25" rx="2.6" fill="#33364a"/><rect x="21" y="49" width="6" height="25" rx="2.6" fill="#33364a"/>
+ <ellipse cx="15.6" cy="75.4" rx="4.3" ry="2.3" fill="#1d1d22"/><ellipse cx="24.4" cy="75.4" rx="4.3" ry="2.3" fill="#1d1d22"/>
+ <rect x="6.6" y="23" width="6" height="21" rx="3" fill="${Wc}" transform="rotate(8 9.6 23)"/><rect x="27.4" y="23" width="6" height="21" rx="3" fill="${Wc}" transform="rotate(-8 30.4 23)"/>
+ <circle cx="7.4" cy="44.2" r="2.8" fill="${S}"/><circle cx="32.6" cy="44.2" r="2.8" fill="${S}"/>
+ <path d="M10 26Q10 20.5 20 20.5Q30 20.5 30 26L29 52L11 52Z" fill="${Wc}"/><path d="M10 26Q10 20.5 20 20.5Q30 20.5 30 26L29 52L11 52Z" fill="#000" opacity=".06"/>`+det}
+let avN=0;
+function avatarSvg(code,size,label){const v=avParse(code),id='avc'+(++avN),s=size||40;
+ return`<svg class="avatar" width="${s}" height="${s}" viewBox="0 0 64 64" ${label?`role="img" aria-label="${esc(label)}"`:'aria-hidden="true"'}><defs><clipPath id="${id}"><circle cx="32" cy="32" r="32"/></clipPath></defs><g clip-path="url(#${id})"><rect width="64" height="64" fill="${AVP.bg[v.bg]}"/>${avTorso(v,false)}<g transform="translate(0 2)">${avHead(v)}</g></g></svg>`}
+const avatarOf=(a,size,label)=>avatarSvg(avCode(a),size,label);
+const AVIMG=new Map();
+function avSprite(code){let im=AVIMG.get(code);if(im)return im;const v=avParse(code);
+ const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="160" viewBox="0 0 40 80">${avTorso(v,true)}<g transform="translate(4 -2.6) scale(.5)">${avHead(v)}</g></svg>`;
+ im=new Image();im.decoding='async';im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);AVIMG.set(code,im);if(AVIMG.size>400)AVIMG.delete(AVIMG.keys().next().value);return im}
+function avPicker(code){const v=avParse(code);
+ const sw=(name,list,names,cur)=>`<div class="avsw" role="radiogroup" aria-label="${name}">${list.map((c,i)=>`<label title="${esc(names[i])}"><input type="radio" name="av_${name}" value="${i}" ${i===cur?'checked':''}><i style="background:${c}"></i><span class="sr">${esc(names[i])}</span></label>`).join('')}</div>`;
+ const sel=(name,names,cur)=>`<select name="av_${name}">${names.map((n,i)=>`<option value="${i}" ${i===cur?'selected':''}>${esc(n)}</option>`).join('')}</select>`;
+ return`<fieldset class="avpick"><legend>Your avatar</legend><div class="avprev" id="avprev">${avatarSvg(code,88)}</div><div class="avopts">
+ <div class="avrow"><span>Skin</span><div class="avctl">${sw('skin',AVP.skin,AVP.skinN,v.sk)}</div></div>
+ <div class="avrow"><span>Hair</span><div class="avctl">${sel('hs',AVP.hairN,v.hs)}${sw('hc',AVP.hair,AVP.hairCN,v.hc)}</div></div>
+ <div class="avrow"><span>Outfit</span><div class="avctl">${sel('ws',AVP.wearN,v.ws)}${sw('wc',AVP.wear,AVP.wearCN,v.wc)}</div></div>
+ <div class="avrow"><span>Extra</span><div class="avctl">${sel('ac',AVP.accN,v.ac)}</div></div>
+ <div class="avrow"><span>Backdrop</span><div class="avctl">${sw('bg',AVP.bg,AVP.bgN,v.bg)}</div></div>
+ <div class="avrow"><span></span><div class="avctl"><button type="button" class="btn ghost sm" data-act="avshuffle">Shuffle</button></div></div></div><input type="hidden" name="av" value="${code}"></fieldset>`}
+function avFromForm(f){const g=n=>{const el=f.querySelector(`[name="av_${n}"]:checked`)||f.querySelector(`select[name="av_${n}"]`);return el?+el.value:0};return[g('skin'),g('hs'),g('hc'),g('ws'),g('wc'),g('ac'),g('bg')].join('')}
+function avWire(){const f=dlg.querySelector('form')||dlg,pv=dlg.querySelector('#avprev'),h=dlg.querySelector('input[name="av"]');if(!pv||!h)return;
+ const up=()=>{const c=avFromForm(f);h.value=c;pv.innerHTML=avatarSvg(c,88)};f.addEventListener('input',up);f.addEventListener('change',up)}
+function avShuffle(){const f=dlg.querySelector('form')||dlg;const r=n=>Math.floor(Math.random()*n);
+ [['skin',6],['hc',6],['wc',8],['bg',8]].forEach(([n,k])=>{const i=r(k),el=f.querySelector(`[name="av_${n}"][value="${i}"]`);if(el)el.checked=true});
+ [['hs',7],['ws',4],['ac',5]].forEach(([n,k])=>{const el=f.querySelector(`select[name="av_${n}"]`);if(el)el.value=String(r(k))});f.dispatchEvent(new Event('change'))}
+
+// ================= 3D market square =================
+const SQ={el:null,api:null};
+function squareData(){const V=N.view,M=V.members,me=N.me&&N.me.addr,score={},pil={};
+ const bump=(a,p,w)=>{if(!M[a])return;score[a]=(score[a]||0)+w;const o=pil[a]||(pil[a]={});if(p)o[p]=(o[p]||0)+w};
+ for(const L of Object.values(V.listings))if(L.active&&!L.hidden&&L.kind==='offer')bump(L.owner,L.pillar,1);
+ const T=Object.values(V.trades).filter(t=>['completed','accepted'].includes(t.status)&&M[t.provider]&&M[t.receiver]).sort((a,b)=>(b.updated||b.ts)-(a.updated||a.ts));
+ for(const t of T){const L=V.listings[t.listing];bump(t.provider,L&&L.pillar,2);bump(t.receiver,null,1.5)}
+ for(const f of V.flows)if(f.kind==='give'&&M[f.from])bump(f.from,'gift',1.2);
+ for(const a in M)if(!(a in score))score[a]=0;
+ const ids=Object.keys(M).sort((a,b)=>score[b]-score[a]||M[a].n-M[b].n).slice(0,isPhone()?28:44);if(me&&M[me]&&!ids.includes(me))ids.push(me);
+ const people=ids.map(a=>{const m=M[a],o=pil[a]||{},top=Object.keys(o).sort((x,y)=>o[y]-o[x])[0]||null;
+  return{id:a,label:m.name,code:avCode(a),me:a===me,pillar:top,tip:`${m.name}${m.where||m.country?' · '+[m.where,regionName(m.country)].filter(Boolean).join(', '):''} · ${m.done} trade${m.done===1?'':'s'}${m.vhours?` · ${fmt(m.vhours)} volunteer h`:''}`}});
+ const inSq=new Set(ids),trades=T.filter(t=>inSq.has(t.provider)&&inSq.has(t.receiver)).slice(0,36).map(t=>{const L=V.listings[t.listing],W=t.swap&&V.listings[t.swap];return{id:t.id,a:t.provider,b:t.receiver,pillar:L?L.pillar:'goods',swapPillar:W?W.pillar:null}});
+ V.flows.filter(f=>f.kind==='give'&&inSq.has(f.from)&&inSq.has(f.to)).slice(-12).forEach(f=>trades.push({id:f.id,a:f.from,b:f.to,pillar:'gift',swapPillar:null}));
+ const tip=N.best.at(-1);return{people,trades,height:tip?tip.height:0}}
+const isPhone=()=>document.documentElement.dataset.app==='phone'||matchMedia('(max-width: 600px)').matches;
+function squareCard(){const on=store.get('square',true);
+ if(!on)return`<p class="note sqoff"><button class="lnk" data-act="sqtoggle">Show the 3D market square</button></p>`;
+ return`<section class="card sqcard"><div class="sqhead"><div><h2>Market square</h2><p class="note">Everyone here is a member, shown as the avatar they designed. When two people trade, they meet and hand their parcels across, coloured by what changed hands. Click someone to see their profile, or a stall to show its listings.</p></div>
+ <div class="acts"><button class="btn ghost sm" data-act="avatar">${meM()?'Design your avatar':'Avatars'}</button><button class="btn ghost sm" data-act="sqtoggle">Hide square</button></div></div>
+ <div id="sqslot"></div><div class="legend"><span><i style="background:var(--p-goods)"></i>Goods</span><span><i style="background:var(--p-service)"></i>Services</span><span><i style="background:var(--p-knowledge)"></i>Knowledge</span><span><i style="background:var(--p-gift)"></i>Gifts</span></div></section>`}
+function mountSquare(){const slot=$('#sqslot');if(!slot)return;
+ if(!SQ.el){SQ.el=document.createElement('div');SQ.el.className='fig sqfig';
+  SQ.el.innerHTML=`<canvas tabindex="0" role="img" aria-label="3D market square"></canvas><div class="zoom"><button data-act="sqzoom" data-f="1.2" aria-label="Zoom in">+</button><button data-act="sqzoom" data-f="0.83" aria-label="Zoom out">−</button><button data-act="sqreset" aria-label="Reset view">⟲</button><button data-act="sqauto" aria-label="Pause turning" aria-pressed="false">❚❚</button></div><p class="sqempty" hidden>The square fills up as people join and trade.</p>`;
+  SQ.api=window.BBMarket?BBMarket.create(SQ.el.querySelector('canvas'),{sprite:avSprite,onPick:a=>personDlg(a),onStall:p=>{if(p==='gift'){location.hash='#give';return}UI.pillar=p;render();const g=$('#main .grid');if(g)g.scrollIntoView({behavior:'smooth',block:'start'});toast('Showing '+String(PILLARS[p]||p).toLowerCase()+' listings')},empty:''}):null}
+ slot.appendChild(SQ.el);
+ if(!SQ.api){SQ.el.querySelector('canvas').replaceWith(Object.assign(document.createElement('p'),{className:'empty',textContent:'The 3D square could not load.'}));return}
+ const d=squareData();SQ.api.setData(d);SQ.el.querySelector('.sqempty').hidden=d.people.length>0;
+ SQ.el.querySelector('canvas').setAttribute('aria-label',`3D market square with ${d.people.length} member avatar${d.people.length===1?'':'s'} and ${d.trades.length} recent trade${d.trades.length===1?'':'s'} played out between them. The listings below have the same information.`);
+ const ab=SQ.el.querySelector('[data-act=sqauto]');if(ab){const st=!SQ.api.auto;ab.setAttribute('aria-pressed',String(st));ab.setAttribute('aria-label',st?'Turn the square':'Pause turning');ab.textContent=st?'▶':'❚❚'}}
+function avatarDlg(){const m=meM();if(!m){openDlg(`<h2>Avatars</h2><p>Every member has an avatar. It appears in the market square, on the leaderboard and on their profile. Join to design your own.</p>`,async()=>{},null,'Close',true);return}
+ openDlg(`<h2>Design your avatar</h2><p class="note">It shows in the market square, on the leaderboard and on your profile. Saving signs a profile update on the ledger.</p>${avPicker(avCode(m.addr))}`,
+  async fd=>{const tx=await act('PROFILE',{country:m.country,where:m.where,langs:m.langs,bio:m.bio,skills:m.skills,learn:m.learn||[],noboard:!!m.noboard,av:fv(fd,'av')});if(!tx)return false;toast('Avatar saved')},null,'Save avatar');avWire()}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
@@ -2475,9 +2581,10 @@ const BOARDS={
  given:{l:'Hours given',d:`Hours of help, goods and teaching given in completed trades. Only ${FAIR_H} h with the same partner count in each period.`},
  taught:{l:'Top teachers',d:`Hours of knowledge shared in trades, classes and skill swaps. Only ${FAIR_H} h with the same partner count in each period.`},
  giving:{l:'Most generous',d:`Hours donated to causes or given to members. Only ${FAIR_H} h to the same cause or member count in each period.`},
+ volunteer:{l:'Volunteer hours',d:`Volunteer hours a cause’s steward confirmed, counted when they were confirmed. Only ${FAIR_H} h for the same cause count in each period. Members appear once two different stewards have confirmed their hours, or once they have traded with ${BOARD_MIN} people.`},
  community:{l:'Community',d:'2 points for each jury vote, 3 for each event you hosted that people came to, 1 for each event you checked in at and 1 for each review you wrote.'},
  rep:{l:'Reputation',d:'Reputation score out of 100, from ratings, completed trades, vouches, reliability and community work. Always all-time.'}};
-const SEASON_BOARDS=['trades','given','taught','giving','community'];
+const SEASON_BOARDS=['trades','given','taught','giving','volunteer','community'];
 const PERIODS=[['week','Last 7 days'],['month','This month'],['all','All time']];
 const BI=p=>`<path d="${p}"/>`;
 const BADGES=[
@@ -2492,6 +2599,10 @@ const BADGES=[
  {k:'star',name:'Five stars',m:'five',t:[3,10,30],what:'five-star reviews',i:BI('M12 4l2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z')},
  {k:'steady',name:'Dependable',m:'streak',t:[5,20,50],what:'completed trades in a row with none broken',i:BI('M12 3.5l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9v-5zM9 12l2.2 2.2L15.5 10')},
  {k:'generous',name:'Generous',m:'giving',t:[2,10,40],what:'hours donated or given',i:BI('M12 19.5s-7-4.3-7-9.7A3.9 3.9 0 0 1 12 7.4a3.9 3.9 0 0 1 7 2.4c0 5.4-7 9.7-7 9.7z')},
+ {k:'volunteer',name:'Volunteer',m:'vhours',t:[5,25,100],what:'confirmed volunteer hours',i:BI('M4 14.5h3.5l4 2.5h4.2a1.6 1.6 0 0 1 0 3.2H10M7.5 14.5v6.5H4M12 11.5s-3.6-2.2-3.6-5A2 2 0 0 1 12 5.6a2 2 0 0 1 3.6.9c0 2.8-3.6 5-3.6 5z')},
+ {k:'neighbour',name:'Good neighbour',m:'vcauses',t:[2,4,8],what:'different causes volunteered for',i:BI('M4 11.5 12 5l8 6.5V20H4z')+BI('M12 17.5s-2.6-1.6-2.6-3.4a1.4 1.4 0 0 1 2.6-.7 1.4 1.4 0 0 1 2.6.7c0 1.8-2.6 3.4-2.6 3.4z')},
+ {k:'teamplayer',name:'Team player',m:'vteam',t:[5,25,100],what:'confirmed volunteer hours logged for a company team',i:'<circle cx="8" cy="8.5" r="2.4"/><circle cx="16" cy="8.5" r="2.4"/>'+BI('M3.5 18c0-2.8 2-4.6 4.5-4.6s4.5 1.8 4.5 4.6M11.5 18c0-2.8 2-4.6 4.5-4.6s4.5 1.8 4.5 4.6')},
+ {k:'verifier',name:'Verifier',m:'vchecks',t:[3,15,50],what:'volunteer logs confirmed for others',i:'<rect x="5.5" y="4.5" width="13" height="16" rx="2"/>'+BI('M9 4.5h6v2.5H9zM8.8 13.2l2.2 2.2 4.4-4.4')},
  {k:'juror',name:'Juror',m:'jury',t:[1,5,15],what:'jury votes',i:BI('M12 4v15M7 19h10M5 8h14M7 8l-2.7 6h5.4zM17 8l-2.7 6h5.4z')},
  {k:'host',name:'Host',m:'hosted',t:[1,5,15],what:'events hosted that people came to',i:'<rect x="4" y="5.5" width="16" height="14" rx="2"/>'+BI('M4 10h16M8.5 3.5v4M15.5 3.5v4M9 14.5l2 2 4-4')},
  {k:'regular',name:'Regular',m:'attended',t:[1,5,20],what:'events checked in at',i:BI('M4 8h16v2.8a2 2 0 0 0 0 4V18H4v-3.2a2 2 0 0 0 0-4zM14 8v10')},
@@ -2500,6 +2611,7 @@ const BADGES=[
  {k:'podium',name:'Podium',m:'podium',t:[1,5,20],what:'months finished in the top 3 of a leaderboard',i:BI('M3.5 20v-6.5h5.5V20M9 20V9h6v11M15 20v-4.5h5.5V20M12 5.5v.1')},
  {k:'founder',name:'Founding member',m:'founder',t:[1],what:`one of the first ${FOUNDERS} members of this commons`,i:BI('M12 20v-8M12 12c0-4-3-6.5-7-6.5 0 4 3 6.5 7 6.5zM12 12c0-3.3 2.4-5.5 6.5-5.5 0 3.3-2.4 5.5-6.5 5.5')}];
 const BADGE_BY=Object.fromEntries(BADGES.map(b=>[b.k,b]));
+const BCATS=[['Trading',['trader','giver','teacher','connector','globe','architect','swapper','circle','star','steady']],['Volunteering',['volunteer','neighbour','teamplayer','verifier']],['Giving and community',['generous','juror','host','regular','vouched']],['Seasons',['champ','podium','founder']]];
 const tierLabel=(b,t)=>b.t.length>1?TIERN[t-1]:'Special';
 const badgeLine=(b,t)=>b.t.length>1?`${fmt(b.t[t-1])} ${b.what}`:b.what;
 const ladder=b=>b.t.length>1?b.t.map((n,i)=>`${TIERN[i]} ${fmt(n)}`).join(' · ')+' '+b.what:cap1(b.what);
@@ -2522,10 +2634,12 @@ function lbActs(V){if(lbActs.v===V)return lbActs.r;
  for(const Ev of Object.values(V.events||{})){const cs=Object.entries(Ev.checkins||{});if(!cs.length)continue;
   E.push({a:Ev.host,ts:Math.min(...cs.map(c=>c[1])),k:'host'});cs.forEach(([x,t])=>E.push({a:x,ts:t,k:'attend'}))}
  for(const r of Object.values(V.reviews||{})){E.push({a:r.by,ts:r.ts,k:'review'});if(r.stars===5)E.push({a:r.about,ts:r.ts,k:'five'})}
+ for(const L of Object.values(V.vlogs||{})){if(L.status!=='verified')continue;const ts=L.checked||L.ts;E.push({a:L.by,ts,k:'vol',h:L.hours,c:L.cause,co:L.company,by:L.checker});if(L.checker)E.push({a:L.checker,ts,k:'vcheck'})}
  for(const m of Object.values(M)){for(const[x,t]of Object.entries(m.vouchedBy||{}))E.push({a:m.addr,ts:t,k:'vouch'});if(m.n<=FOUNDERS)E.push({a:m.addr,ts:m.joined,k:'founder'})}
  E.sort((x,y)=>x.ts-y.ts);
  const seen={},eligAt={};for(const e of E)if(e.k==='trade'&&!(e.a in eligAt)){const s=seen[e.a]||(seen[e.a]=new Set());e.ps.forEach(p=>s.add(p));if(s.size>=BOARD_MIN)eligAt[e.a]=e.ts}
- lbActs.v=V;lbActs.r={E,eligAt};lbActs.memo=new Map();return lbActs.r}
+ const vby={},veligAt={};for(const e of E)if(e.k==='vol'&&e.by&&!(e.a in veligAt)){const s=vby[e.a]||(vby[e.a]=new Set());s.add(e.by);if(s.size>=2)veligAt[e.a]=e.ts}
+ lbActs.v=V;lbActs.r={E,eligAt,veligAt};lbActs.memo=new Map();return lbActs.r}
 function board(V,k,from,to,scope,area){const A=lbActs(V),key=[k,from,to,scope||'',area||''].join('|');if(lbActs.memo.has(key))return lbActs.memo.get(key);
  const M=V.members,val={},used=new Map(),add=(a,v)=>{if(v>0)val[a]=(val[a]||0)+v};
  const capped=(key,v,max)=>{const u=used.get(key)||0,w=Math.max(0,Math.min(v,max-u));used.set(key,u+w);return w};
@@ -2536,8 +2650,9 @@ function board(V,k,from,to,scope,area){const A=lbActs(V),key=[k,from,to,scope||'
   else if(k==='given'){if((e.k==='trade'||e.k==='leg')&&e.h)add(e.a,capped(e.a+'|'+e.p,e.h,FAIR_H))}
   else if(k==='taught'){if((e.k==='trade'||e.k==='leg')&&e.kh)add(e.a,capped(e.a+'|'+e.p,e.kh,FAIR_H))}
   else if(k==='giving'){if(e.k==='gift')add(e.a,capped(e.a+'|'+e.p,e.h,FAIR_H))}
+  else if(k==='volunteer'){if(e.k==='vol')add(e.a,capped(e.a+'|v|'+e.c,e.h,FAIR_H))}
   else if(k==='community')add(e.a,{jury:2,host:3,attend:1,review:1}[e.k]||0)}
- const rows=Object.entries(val).filter(([a,v])=>v>0&&M[a]&&!M[a].noboard&&A.eligAt[a]!=null&&A.eligAt[a]<to&&(!scope||M[a].country===scope))
+ const rows=Object.entries(val).filter(([a,v])=>v>0&&M[a]&&!M[a].noboard&&Math.min(A.eligAt[a]==null?Infinity:A.eligAt[a],k==='volunteer'&&A.veligAt[a]!=null?A.veligAt[a]:Infinity)<to&&(!scope||M[a].country===scope))
   .map(([a,v])=>({a,v:Math.round(v*100)/100})).sort((x,y)=>y.v-x.v||rep(y.a).score-rep(x.a).score||M[x.a].name.localeCompare(M[y.a].name));
  rows.forEach((r,i)=>{r.rank=i&&rows[i-1].v===r.v?rows[i-1].rank:i+1});
  lbActs.memo.set(key,rows);return rows}
@@ -2554,13 +2669,14 @@ function bval(b,s){const v=s[b.m];return v instanceof Set?v.size:v||0}
 function lbBadges(V){const S=lbSeasons(V);if(lbBadges.v===V&&lbBadges.s===S)return lbBadges.r;
  const A=lbActs(V),M=V.members,st={},earned={},recent=[];
  const ev=A.E.concat(S.ev).sort((x,y)=>x.ts-y.ts);
- const get=a=>st[a]||(st[a]={trades:0,given:0,taught:0,partners:new Set(),countries:new Set(),areas:new Set(),swaps:0,groups:0,five:0,streak:0,best:0,giving:0,jury:0,hosted:0,attended:0,vouches:0,champ:0,podium:0,founder:0});
+ const get=a=>st[a]||(st[a]={trades:0,given:0,taught:0,partners:new Set(),countries:new Set(),areas:new Set(),swaps:0,groups:0,five:0,streak:0,best:0,giving:0,vhours:0,vcauses:new Set(),vteam:0,vchecks:0,jury:0,hosted:0,attended:0,vouches:0,champ:0,podium:0,founder:0});
  for(const e of ev){if(!M[e.a])continue;const s=get(e.a);
   switch(e.k){
    case'trade':s.trades++;s.given+=e.h;s.taught+=e.kh;e.ps.forEach(p=>{s.partners.add(p);const c=M[p]&&M[p].country;if(c)s.countries.add(c)});e.ar.forEach(x=>s.areas.add(x));if(e.sw)s.swaps++;if(e.g)s.groups++;s.streak=e.bad?0:s.streak+1;s.best=Math.max(s.best,s.streak);break;
    case'leg':s.given+=e.h;s.taught+=e.kh;break;
    case'bad':s.streak=0;break;
    case'gift':s.giving+=e.h;break;
+   case'vol':s.vhours+=e.h;s.vcauses.add(e.c);if(e.co)s.vteam+=e.h;break;case'vcheck':s.vchecks++;break;
    case'jury':s.jury++;break;case'host':s.hosted++;break;case'attend':s.attended++;break;case'five':s.five++;break;case'vouch':s.vouches++;break;
    case'champ':s.champ++;break;case'podium':s.podium++;break;case'founder':s.founder=1;break;
    default:continue}
@@ -2585,7 +2701,8 @@ function leadBadge(a){const L=leadsOf(a);if(!L.length)return'';const x=L[0];
 const lbVal=(k,v)=>k==='rep'?String(v):k==='trades'?`${fmt(v)} trade${v===1?'':'s'}`:k==='community'?`${fmt(v)} pt${v===1?'':'s'}`:`${fmt(v)} h`;
 function lbPeriod(p){const now=Date.now(),d=new Date(now);return p==='week'?[now-now%6e4-7*864e5,Infinity]:p==='month'?monthSpan(d.getUTCFullYear(),d.getUTCMonth()):[0,Infinity]}
 function whyOff(a,k,p,area){const m=N.view.members[a];if(!m)return'Join to appear on the leaderboard.';if(m.noboard)return'You chose not to appear on leaderboards. Change it in Edit profile.';
- if(lbActs(N.view).eligAt[a]==null)return`You appear once you have completed trades with ${BOARD_MIN} different members.`;
+ const A0=lbActs(N.view);if(k==='volunteer'&&A0.eligAt[a]==null&&A0.veligAt[a]==null)return'You appear once two different stewards have confirmed your volunteer hours.';
+ if(k!=='volunteer'&&A0.eligAt[a]==null)return`You appear once you have completed trades with ${BOARD_MIN} different members.`;
  return`Nothing counts for you on this board ${p==='week'?'in the last 7 days':p==='month'?'this month':'yet'}${area?' in '+SECTORS[area].l.toLowerCase():''}.`}
 function myRanks(a){const[from,to]=lbPeriod('month');return Object.keys(BOARDS).map(k=>{const rows=k==='rep'?board(N.view,k,0,Infinity,'',''):board(N.view,k,from,to,'',''),r=rows.find(x=>x.a===a);return{k,r,n:rows.length}})}
 function viewLeaders(){const V=N.view,me=N.me&&N.me.addr,mm=meM(),k=BOARDS[UI.lbk]?UI.lbk:'trades',p=k==='rep'?'all':(UI.lbp||'month'),sc=UI.lbs||'',areaOK=['trades','given','taught'].includes(k),ar=areaOK?(UI.lba||''):'';
@@ -2601,21 +2718,24 @@ function viewLeaders(){const V=N.view,me=N.me&&N.me.addr,mm=meM(),k=BOARDS[UI.lb
  if(!rows.length)h+=`<div class="empty">Nobody is on this board ${p==='week'?'for the last 7 days':p==='month'?'this month':'yet'}${sc?' in '+esc(regionName(sc)):''}${ar?' for '+esc(SECTORS[ar].l.toLowerCase()):''}.</div>`;
  else{const pod=rows.slice(0,3);
   h+=`<div class="podium">${[1,0,2].filter(i=>pod[i]).map(i=>{const r=pod[i],m=V.members[r.a];return`<button type="button" class="pod r${Math.min(r.rank,3)}${r.a===me?' me':''}" data-act="person" data-a="${esc(r.a)}" aria-label="Number ${r.rank}: ${esc(m.name)}, ${esc(lbVal(k,r.v))}">
-   <span class="pmed" aria-hidden="true">${r.rank}</span><span class="pav" aria-hidden="true">${esc(ini(m.name))}</span><b>${esc(m.name)}${r.a===me?' <span class="badge">you</span>':''}</b><small>${esc(regionName(m.country)||'')}</small><span class="pv">${esc(lbVal(k,r.v))}</span>${medalsRow(r.a,3,20)}<span class="pstep" aria-hidden="true"></span></button>`}).join('')}</div>`;
-  const row=r=>{const m=V.members[r.a];return`<li class="lbr${r.a===me?' me':''}"><span class="lbn">${r.rank}</span><span class="pav sm" aria-hidden="true">${esc(ini(m.name))}</span><span class="lbw"><span class="lbnm"><button type="button" class="lnk" data-act="person" data-a="${esc(r.a)}">${esc(m.name)}</button>${r.a===me?' <span class="badge">you</span>':''}</span><small>${esc(regionName(m.country)||'')}</small></span><span class="lbm">${medalsRow(r.a,3,18)}</span><span class="lbbar" aria-hidden="true"><s style="width:${Math.max(2,r.v/top*100).toFixed(1)}%"></s></span><b class="lbv">${esc(lbVal(k,r.v))}</b></li>`};
+   <span class="pmed" aria-hidden="true">${r.rank}</span><span class="pav av" aria-hidden="true">${avatarOf(r.a,48)}</span><b>${esc(m.name)}${r.a===me?' <span class="badge">you</span>':''}</b><small>${esc(regionName(m.country)||'')}</small><span class="pv">${esc(lbVal(k,r.v))}</span>${medalsRow(r.a,3,20)}<span class="pstep" aria-hidden="true"></span></button>`}).join('')}</div>`;
+  const row=r=>{const m=V.members[r.a];return`<li class="lbr${r.a===me?' me':''}"><span class="lbn">${r.rank}</span><span class="pav sm av" aria-hidden="true">${avatarOf(r.a,32)}</span><span class="lbw"><span class="lbnm"><button type="button" class="lnk" data-act="person" data-a="${esc(r.a)}">${esc(m.name)}</button>${r.a===me?' <span class="badge">you</span>':''}</span><small>${esc(regionName(m.country)||'')}</small></span><span class="lbm">${medalsRow(r.a,3,18)}</span><span class="lbbar" aria-hidden="true"><s style="width:${Math.max(2,r.v/top*100).toFixed(1)}%"></s></span><b class="lbv">${esc(lbVal(k,r.v))}</b></li>`};
   const rest=rows.slice(3,30);
   if(rest.length||(mine&&rows.indexOf(mine)>=30))h+=`<ol class="lbl">${rest.map(row).join('')}${mine&&rows.indexOf(mine)>=30?'<li class="lbsep" aria-hidden="true">…</li>'+row(mine):''}</ol>`;
   if(rows.length>30)h+=`<p class="note">Showing the top 30 of ${rows.length}.</p>`}
  if(mm&&!mine)h+=`<p class="note lboff">${esc(whyOff(me,k,p,ar))}</p>`;
+ if(k==='volunteer'){const tm={};for(const L of Object.values(V.vlogs||{})){const t=L.checked||L.ts;if(L.status==='verified'&&L.company&&V.companies[L.company]&&t>=from&&t<to&&(!sc||(V.members[L.by]||{}).country===sc))tm[L.company]=(tm[L.company]||0)+L.hours}
+  const tr=Object.entries(tm).sort((x,y)=>y[1]-x[1]).slice(0,10),tt=tr.length?tr[0][1]:1;
+  h+=`<section class="card lbteams"><h2>Company teams</h2><p class="note">Confirmed volunteer hours members logged for their team ${p==='week'?'in the last 7 days':p==='month'?'this month':'so far'}. <a class="lnk" href="#volunteer">All teams</a></p>${tr.length?`<ol class="lbl">${tr.map(([id,v],i)=>{const co=V.companies[id];return`<li class="lbr"><span class="lbn">${i+1}</span><span class="coav sm" aria-hidden="true">${esc(initials(co.name))}</span><span class="lbw"><span class="lbnm"><a class="lnk" href="#volunteer/co/${esc(id)}">${esc(co.name)}</a></span><small>${Object.keys(co.members).length} member${Object.keys(co.members).length===1?'':'s'}</small></span><span class="lbm"></span><span class="lbbar" aria-hidden="true"><s style="width:${Math.max(2,v/tt*100).toFixed(1)}%"></s></span><b class="lbv">${esc(fmt(v))} h</b></li>`}).join('')}</ol>`:'<div class="empty">No team hours in this period.</div>'}</section>`}
  const R=lbBadges(V).recent.filter(x=>V.members[x.a]).slice(0,8),S=lbSeasons(V).list.slice(0,6);
  h+=`<div class="cols" style="margin-top:24px"><section class="card"><h2>Recently earned badges</h2>${R.length?`<ul class="blist">${R.map(x=>`<li>${medal(x.b,x.tier,30)}<span><button type="button" class="lnk" data-act="person" data-a="${esc(x.a)}">${esc(nameOf(x.a))}</button> earned <b>${esc(x.b.name)}</b>${x.b.t.length>1?' · '+TIERN[x.tier-1]:''}<small>${esc(cap1(badgeLine(x.b,x.tier)))} · ${esc(when(x.ts))}</small></span></li>`).join('')}</ul>`:'<p class="note">No badges yet. A first trade earns one.</p>'}</section>
  <section class="card"><h2>Monthly champions</h2>${S.length?S.map(s=>`<h3>${MONTHN[s.m]} ${s.y}</h3><ul class="plain champs">${SEASON_BOARDS.map(kk=>{const w=s.boards[kk].filter(r=>r.rank===1);return`<li><span>${BOARDS[kk].l}</span><b>${w.length?w.map(r=>esc(nameOf(r.a))).join(', ')+' · '+esc(lbVal(kk,w[0].v)):'–'}</b></li>`}).join('')}</ul>`).join(''):`<p class="note">The first season ends on ${esc(new Date(monthSpan(d.getUTCFullYear(),d.getUTCMonth())[1]-1).toLocaleDateString(undefined,{day:'numeric',month:'long',timeZone:'UTC'}))}. Champions for each board appear here.</p>`}</section></div>`;
  const B=mm?myBadges(me):null,hold=BADGES.map(b=>Object.keys(V.members).filter(a=>myBadges(a).list.some(e=>e.b===b)).length);
  h+=`<section class="lbcat"><h2>Achievement badges</h2><p class="note">Badges come from the ledger too, so nobody can buy, give or remove them. Most have bronze, silver and gold levels. Badges count everything you do; the fair-play limits apply only to the leaderboard.</p>
- <div class="bgrid">${BADGES.map((b,i)=>{const e=B&&B.list.find(x=>x.b===b),n=B&&B.next.find(x=>x.b===b);
+ ${BCATS.map(([cat,ks])=>`<h3 class="bcat">${cat}</h3><div class="bgrid">${BADGES.map((b,i)=>{if(!ks.includes(b.k))return'';const e=B&&B.list.find(x=>x.b===b),n=B&&B.next.find(x=>x.b===b);
   return`<article class="bcard${e?' got':''}">${medal(b,e?e.tier:b.t.length,44,!e)}<div><h3>${esc(b.name)}${e?` <span class="badge">${tierLabel(b,e.tier)}</span>`:''}</h3><p>${esc(ladder(b))}</p>
   ${n?`<div class="pbar" role="img" aria-label="${esc(fmt(n.v))} of ${n.need}"><s style="width:${(n.p*100).toFixed(1)}%"></s></div><small>${esc(fmt(n.v))} of ${n.need} for ${b.t.length>1?TIERN[n.tier-1].toLowerCase():'this badge'}</small>`:''}
-  <small class="note">${hold[i]?`Held by ${hold[i]} member${hold[i]===1?'':'s'}`:'Nobody has this yet'}</small></div></article>`}).join('')}</div></section>`;
+  <small class="note">${hold[i]?`Held by ${hold[i]} member${hold[i]===1?'':'s'}`:'Nobody has this yet'}</small></div></article>`}).join('')}</div>`).join('')}</section>`;
  return h}
 function badgesSection(a,mine,cls){const B=myBadges(a),L=B.list;
  const ranks=mine?myRanks(a).filter(x=>x.r):[];
@@ -2648,7 +2768,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb9.blocks','sb9.pool','sb9.msgs','demo9','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb10.blocks','sb10.pool','sb10.msgs','demo10','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -2662,6 +2782,7 @@ const ACT={
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
  receipt:d=>receiptDlg(d.id),impact:d=>impactUpDlg(d.id),print:()=>window.print(),copylink:async(d,el)=>{await copyText(d.u,'Link');if(el&&el.isConnected){const t=el.textContent;el.textContent='Link copied';setTimeout(()=>{if(el.isConnected)el.textContent=t},1600)}},stmt:()=>stmtDlg(),csvme:()=>csvMine(),csvcause:d=>csvCause(d.id),
  vlog:d=>vlogDlg(d.cause,d.co),vcheck:d=>vcheckAct(d.id,d.ok==='1'),newcompany:()=>companyDlg(),cedit:d=>companyDlg(d.id),cjoin:d=>cjoinDlg(d.id),cadmit:d=>teamAct(d.ok==='1'?'admit':'decline',d.id,d.a),cadmin:d=>teamAct('admin',d.id,d.a),cremove:d=>teamAct('remove',d.id,d.a),cleave:d=>teamAct('leave',d.id),vrecord:()=>vrecordDlg(),csvvol:()=>csvVolMine(),csvco:d=>csvCompany(d.id),csvcvol:d=>csvCauseVol(d.id),
+ avatar:()=>avatarDlg(),avshuffle:()=>avShuffle(),sqtoggle:()=>{store.set('square',!store.get('square',true));render()},sqzoom:d=>SQ.api&&SQ.api.zoomBy(+d.f),sqreset:()=>SQ.api&&SQ.api.reset(),sqauto:()=>{if(SQ.api){SQ.api.setAuto(!SQ.api.auto);mountSquare()}},
  give:d=>giveDlg(d.to),trace:d=>traceDlg(d.id),ftable:()=>{UI.fTable=!UI.fTable;render()},newcause:()=>causeDlg(),grant:d=>grantDlg(d.id),endorse:d=>act('ENDORSE',{cause:d.id}).then(t=>t&&toast('Endorsement recorded')),
  msg:d=>{if(!meM()){joinDlg();return}if(isMe(d.a))return;UI.thread=d.a;UI.msgRef=d.ref||null;if(dlg.open)dlg.close();if(location.hash==='#inbox')render();else location.hash='#inbox';setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},80)},
  thread:d=>{UI.thread=d.a;UI.msgRef=null;render();setTimeout(()=>{const i=$('#msgtext');i&&i.focus()},30)},newmsg:()=>newMsgDlg(),clearref:()=>{UI.msgRef=null;render()},
