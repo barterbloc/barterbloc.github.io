@@ -96,7 +96,7 @@ async function newKey(label){const k=await crypto.subtle.generateKey(ALG,true,['
 const signKeys=new Map(),verKeys=new Map();
 async function signWith(priv,msg){let k=signKeys.get(priv.d);if(!k){k=await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:priv.x,y:priv.y,d:priv.d,ext:true},ALG,false,['sign']);signKeys.set(priv.d,k)}return b64(await crypto.subtle.sign(SIG,k,te.encode(msg)))}
 async function verifySig(pub,msg,sig){const id=pub.x+pub.y;let k=verKeys.get(id);if(!k){k=await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:pub.x,y:pub.y,ext:true},ALG,false,['verify']);verKeys.set(id,k)}return crypto.subtle.verify(SIG,k,unb64(sig),te.encode(msg))}
-async function makeTx(key,type,data){const body={type,from:key.addr,pub:{x:key.pub.x,y:key.pub.y},data,ts:Date.now(),nonce:Math.random().toString(36).slice(2,10)};const msg=canon(body);const sig=await signWith(key.priv,msg);return{...body,sig,id:await sha(msg+sig)}}
+async function makeTx(key,type,data,at){const body={type,from:key.addr,pub:{x:key.pub.x,y:key.pub.y},data,ts:at||Date.now(),nonce:Math.random().toString(36).slice(2,10)};const msg=canon(body);const sig=await signWith(key.priv,msg);return{...body,sig,id:await sha(msg+sig)}}
 const goodTx=new Set();
 async function verifyTx(tx){
  if(tx&&goodTx.has(tx.id))return true;
@@ -148,7 +148,7 @@ function settleGroup(S,G,how,now){let tot=0;
  if(tot){G.members.forEach(x=>S.members[x].done++);S.stats.hours+=tot;S.stats.trades++}}
 function settle(S,T,outcome,how,now){
  const f=outcome==='full'?1:outcome==='half'?.5:0,q=x=>Math.round(x*f*4)/4;
- T.outcome=outcome;T.resolvedBy=how;T.updated=now;
+ T.outcome=outcome;T.resolvedBy=how;T.updated=now;T.endedAt=now;
  if(T.dispute)S.stats.resolved++;
  if(!f){T.status='void';return}
  const P=S.members[T.provider],R=S.members[T.receiver],L=S.listings[T.listing],W=T.swap&&S.listings[T.swap];
@@ -161,7 +161,7 @@ function settle(S,T,outcome,how,now){
  if(W&&W.pillar==='knowledge'){R.knowledge+=sh;S.stats.knowledge+=sh}
  S.stats.hours+=h+sh;S.stats.trades++;if(W)S.stats.swaps++;
  L.done++;if(W)W.done++;if(L.kind==='request'&&f===1)L.active=false;
- T.status='completed';
+ T.doneAt=now;T.status='completed';
 }
 function applyTx(S,tx,conf,now){
  const d=tx.data,a=tx.from,me=S.members[a];
@@ -230,11 +230,11 @@ function applyTx(S,tx,conf,now){
   break}
  case 'ACCEPT':{const T=S.trades[d.trade];if(!T||T.status!=='proposed')fail('Nothing to accept');if(a!==T.party)fail('Only the listing owner can accept');
   if(!S.listings[T.listing].active||(T.swap&&!S.listings[T.swap].active))fail('A listing in this trade was withdrawn');
-  checkCredit(S,T);T.status='accepted';T.updated=now;break}
+  checkCredit(S,T);T.status='accepted';T.updated=now;T.acceptedAt=now;break}
  case 'CANCEL':{const T=S.trades[d.trade];party(T);
   if(T.status!=='proposed'&&T.status!=='accepted')fail('This trade can no longer be cancelled');
   if(Object.keys(T.confirms).length)fail('One side already confirmed it happened. Open a dispute instead.');
-  T.cancelledFrom=T.status;T.status='cancelled';T.cancelledBy=a;T.updated=now;break}
+  T.cancelledFrom=T.status;T.status='cancelled';T.cancelledBy=a;T.updated=now;T.endedAt=now;break}
  case 'CONFIRM':{const T=S.trades[d.trade];party(T);if(T.status!=='accepted')fail('Trade is not in progress');if(T.confirms[a])fail('You already confirmed');
   if(T.confirms[other(T)]){checkCredit(S,T);T.confirms[a]=now;settle(S,T,'full','both',now)}else{T.confirms[a]=now;T.updated=now}
   break}
@@ -481,7 +481,7 @@ function applyTx(S,tx,conf,now){
 // ================= blocks, fork choice, mining =================
 const N={blocks:new Map(),best:[],state:emptyState(),view:emptyState(),pool:new Map(),poolErr:{},bad:new Set(),good:new Set(),dropped:new Set(),
  mode:store.get('mode','live'),net:NETS.live,storeImpl:null,db:undefined,user:null,isOwner:false,cu:null,loading:true,mining:false,auto:store.get('auto',true),
- genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo12',null)||[],me:null,lastTip:null,houseBrand:null};
+ genesis:null,msgs:new Map(),plain:new Map(),msgUn:null,assets:null,keys:store.get('keys',null)||[],demo:store.get('demo13',null)||[],me:null,lastTip:null,houseBrand:null};
 const hdr=(b,root)=>sha([b.v,b.height,b.prev,b.ts,b.miner,root,b.nonce].join('|'));
 const rootOf=txs=>sha(txs.map(t=>t.id).join('|'));
 function chainTo(tip){const path=[];let b=tip;const guard=new Set();while(b){if(guard.has(b.hash)||path.length>1e6)return null;guard.add(b.hash);path.push(b);if(b.prev===N.genesis.hash)return path.reverse();b=N.blocks.get(b.prev)}return null}
@@ -537,9 +537,9 @@ let mineTimer=null;
 function scheduleMine(){clearTimeout(mineTimer);if(!N.auto||N.mining||!N.storeImpl||needAcct())return;if(!readyTxs(Date.now()).length)return;mineTimer=setTimeout(()=>mine(),700+Math.random()*2300)}
 function readyTxs(ts){const V=structuredClone(N.state),out=[];
  [...N.pool.values()].sort((a,b)=>a.ts-b.ts).forEach(tx=>{if(N.state.txIndex[tx.id]||out.length>=MAXTX)return;try{applyTx(V,tx,true,ts);out.push(tx)}catch(e){}});return out}
-async function mine(given){
+async function mine(given,at){
  if(N.mining)return;
- const tip=N.best.at(-1)||N.genesis,ts=Math.max(Date.now(),tip.ts);
+ const tip=N.best.at(-1)||N.genesis,ts=Math.max(at||Date.now(),tip.ts);
  const txs=given||readyTxs(ts);if(!txs.length)return;
  N.mining=true;renderChain();
  try{
@@ -556,14 +556,14 @@ async function mine(given){
 // ================= storage: sandbox (this browser) or live (shared db) =================
 function LocalStore(){
  const bc=('BroadcastChannel' in window)?new BroadcastChannel('barterbloc-sb6'):null;
- const load=k=>store.get('sb12.'+k,null)||[];
+ const load=k=>store.get('sb13.'+k,null)||[];
  return{name:'sandbox',
   start(onB,onT){onB(load('blocks'));onT(load('pool'));if(bc)bc.onmessage=e=>{if(e.data&&e.data.k==='b')onB(e.data.v);if(e.data&&e.data.k==='t')onT(e.data.v)}},
-  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb12.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
-  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb12.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
-  async dropTxs(ids){const s=new Set(ids);store.set('sb12.pool',load('pool').filter(x=>!s.has(x.id)))},
+  async putBlock(b){const all=load('blocks');if(!all.some(x=>x.hash===b.hash)){all.push(b);if(!store.set('sb13.blocks',all))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'b',v:[b]})},
+  async putTx(t){const p=load('pool');if(!p.some(x=>x.id===t.id)){p.push(t);store.set('sb13.pool',p)}bc&&bc.postMessage({k:'t',v:[t]})},
+  async dropTxs(ids){const s=new Set(ids);store.set('sb13.pool',load('pool').filter(x=>!s.has(x.id)))},
   watchMsgs(addr,cb){cb(load('msgs'));if(!bc)return()=>{};const h=e=>{if(e.data&&e.data.k==='m')cb(e.data.v)};bc.addEventListener('message',h);return()=>{try{bc.removeEventListener('message',h)}catch(e){}}},
-  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb12.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
+  async putMsg(m){const all=load('msgs');if(!all.some(x=>x.id===m.id)){all.push(m);if(!store.set('sb13.msgs',all.slice(-1500)))throw new Error('browser storage is full')}bc&&bc.postMessage({k:'m',v:[m]})},
   stop(){bc&&bc.close()}}
 }
 // Static hosting (GitHub Pages): a Firebase Realtime Database, reached with Firebase's own web library,
@@ -667,7 +667,7 @@ async function startMode(mode){
  if(mode==='sandbox'){
   N.storeImpl=LocalStore();N.storeImpl.start(ingestBlocks,ingestTxs);
   await resolve();
-  if(!N.best.length&&!(store.get('sb12.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','sb9.blocks','sb9.pool','sb9.msgs','demo9','sb10.blocks','sb10.pool','sb10.msgs','demo10','sb11.blocks','sb11.pool','sb11.msgs','demo11','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
+  if(!N.best.length&&!(store.get('sb13.blocks',null)||[]).length){toast('Building a demo community…');['sb2.blocks','sb2.pool','demo2','sb3.blocks','sb3.pool','sb3.msgs','demo3','sb4.blocks','sb4.pool','sb4.msgs','demo4','sb5.blocks','sb5.pool','sb5.msgs','demo5','sb6.blocks','sb6.pool','sb6.msgs','demo6','sb7.blocks','sb7.pool','sb7.msgs','demo7','sb8.blocks','sb8.pool','sb8.msgs','demo8','sb9.blocks','sb9.pool','sb9.msgs','demo9','sb10.blocks','sb10.pool','sb10.msgs','demo10','sb11.blocks','sb11.pool','sb11.msgs','demo11','sb12.blocks','sb12.pool','sb12.msgs','demo12','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));await seedSandbox()}
   N.loading=false;pickMe();watchMsgs();render();resubmitMine();primeAlerts();return}
  if(N.db===undefined)return; // still connecting
  if(N.db===null){N.loading=false;render();return}
@@ -707,9 +707,10 @@ async function seedSandbox(){
   ['Mei Tan','Illustrator and Mandarin–English translator.','Singapore','SG','English, Mandarin',['illustration','translation'],['composting','sourdough']],
   ['Sofia Rossi','Baker. My starter is older than my oven.','Bologna','IT','Italian, English',['baking','sourdough'],['web design','welding']]];
  const K=[];for(const p of P)K.push(await newKey(p[0]));
- N.demo=K;store.set('demo12',K);
- const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d);txs.push(x);return x};
+ N.demo=K;store.set('demo13',K);
+ let clock=0;const txs=[],add=async(k,t,d)=>{const x=await makeTx(k,t,d,clock||undefined);txs.push(x);return x};
  const [am,jo,pr,te,me,so]=K;
+ clock=Date.now()-84*864e5;
  for(let i=0;i<6;i++)await add(K[i],'JOIN',{name:P[i][0],bio:P[i][1],where:P[i][2],country:P[i][3],langs:P[i][4],skills:P[i][5],learn:P[i][6],av:['5622601','0131326','3300414','2213700','1400242','1322035'][i],agreed:GUIDE});
  for(let i=0;i<6;i++){await add(K[i],'VOUCH',{to:K[(i+1)%6].addr});await add(K[i],'VOUCH',{to:K[(i+2)%6].addr})}
  const L=(k,kind,pillar,reach,title,desc,hours,wants,where)=>add(k,'LIST',{kind,pillar,reach,title,desc,hours,wants,where});
@@ -727,7 +728,33 @@ async function seedSandbox(){
  const M3=await L(me,'request','knowledge','remote','Growing chillies on a balcony','Half an hour of advice on pots, soil and sun for a humid balcony.',0.5,'','Video call');
  const S1=await L(so,'offer','goods','ships','Dried sourdough starter, posted','Flakes of a twelve-year-old starter with revival instructions.',0.5,'Seeds, a tote bag','Bologna');
  const S2=await L(so,'request','service','remote','Website review for my bakery','Someone to look at my bakery site and tell me what to fix first.',1.5,'','Online');
- await mine(txs.splice(0));
+ await mine(txs.splice(0),clock);
+ // twelve weeks of earlier trading, so the analytics have a history to show
+ {const t00=clock,H=36e5,D=864e5,core=[am,jo,pr,te,so],bal=new Map(core.map(k=>[k.addr,0])),ev=[];let sd=11;const rnd=()=>(sd=sd*16807%2147483647)/2147483647;
+  const offs=k=>Object.values(N.state.listings).filter(L=>L.owner===k.addr&&L.kind==='offer'&&L.active&&!L.auction&&!L.cause&&!L.sale&&L.hours>0);
+  for(const [w,k,kind,pillar,reach,title,desc,hours,wants,where] of [[2,jo,'offer','service','local','Small welding repairs','Gates, brackets and bike frames. Bring the part to my workshop.',1,'Piano lessons','Berlin'],
+   [4,pr,'request','knowledge','remote','Proofreading a grant application','Two pages in English, checked for clarity before I submit.',1,'','Online'],
+   [6,so,'offer','knowledge','remote','Focaccia baking class','A two-hour video class: dough, folds and toppings.',2,'Seeds, web help','Video call'],
+   [7,am,'request','service','local','Help fitting a rain-water tank','A day of help to fit gutters and a tank at the school garden.',3,'','Accra'],
+   [9,te,'offer','knowledge','remote','Music theory crash course','Scales, chords and reading rhythm in three short sessions.',1.5,'Bread, illustration','Video call']])
+   ev.push({at:t00+(w*7+1.5+rnd()*3)*D,run:()=>L(k,kind,pillar,reach,title,desc,hours,wants,where)});
+  const times=[];[1,2,2,3,2,3,4,3,4,5,4].forEach((n,w)=>{for(let j=0;j<n;j++)times.push(t00+(w*7+1+rnd()*5.5)*D)});times.sort((a,b)=>a-b);
+  const notes=['Is this still available?','Could we do this next week?','I would love this.','Happy to fit your schedule.',''];
+  times.forEach((p,i)=>{const lo=core.slice().sort((a,b)=>bal.get(a.addr)-bal.get(b.addr)),prov=lo[Math.floor(rnd()*2)],hi=core.filter(k=>k!==prov).sort((a,b)=>bal.get(b.addr)-bal.get(a.addr)),rec=hi[Math.floor(rnd()*2)];
+   const os=offs(prov),Lx=os[Math.floor(rnd()*os.length)],hrs0=Lx.hours+(rnd()<.25?.5:0),tr={},msg=notes[i%notes.length];
+   ev.push({at:p,run:async()=>{tr.x=await add(rec,'PROPOSE',msg?{listing:Lx.id,hours:hrs0,msg}:{listing:Lx.id,hours:hrs0})}});
+   if(i%6===4){ev.push({at:p+(8+rnd()*20)*H,run:()=>add(prov,'CANCEL',{trade:tr.x.id})});return}
+   bal.set(prov.addr,bal.get(prov.addr)+hrs0);bal.set(rec.addr,bal.get(rec.addr)-hrs0);
+   const a=p+(8+rnd()*28)*H,c1=a+(1+rnd()*3)*D,c2=c1+(8+rnd()*16)*H;
+   ev.push({at:a,run:()=>add(prov,'ACCEPT',{trade:tr.x.id})},{at:c1,run:()=>add(prov,'CONFIRM',{trade:tr.x.id})},{at:c2,run:()=>add(rec,'CONFIRM',{trade:tr.x.id})})});
+  // settle up, so every member ends the history at exactly 0 h and the rest of the demo runs as before
+  for(let g=0;g<6;g++){const ks=core.slice().sort((a,b)=>bal.get(a.addr)-bal.get(b.addr)),m=ks[0],M=ks.at(-1),h=Math.min(-bal.get(m.addr),bal.get(M.addr));if(!(h>0))break;
+   const Lx=offs(m)[0],p=t00+(78+g*.4)*D,tr={};bal.set(m.addr,bal.get(m.addr)+h);bal.set(M.addr,bal.get(M.addr)-h);
+   ev.push({at:p,run:async()=>{tr.x=await add(M,'PROPOSE',{listing:Lx.id,hours:h})}},{at:p+10*H,run:()=>add(m,'ACCEPT',{trade:tr.x.id})},{at:p+34*H,run:()=>add(m,'CONFIRM',{trade:tr.x.id})},{at:p+46*H,run:()=>add(M,'CONFIRM',{trade:tr.x.id})})}
+  ev.sort((a,b)=>a.at-b.at);let end=0,last=0;
+  for(const e of ev){if(txs.length&&e.at>end)await mine(txs.splice(0),last);if(!txs.length)end=e.at+6*H;clock=last=e.at;await e.run()}
+  if(txs.length)await mine(txs.splice(0),last)}
+ clock=0;
  const done=async(a,b,t)=>{await add(a,'CONFIRM',{trade:t.id});await add(b,'CONFIRM',{trade:t.id})};
  const tA=await add(te,'PROPOSE',{listing:P1.id,hours:2,swap:T2.id,swapHours:2,msg:'Even swap: a review of my school site for two Spanish sessions?'});
  await add(pr,'ACCEPT',{trade:tA.id});await done(pr,te,tA);
@@ -809,7 +836,7 @@ async function seedSandbox(){
   ['Wanjiru Kamau','Nurse and first-aid trainer.','Nairobi','KE','English, Swahili',['first aid','nutrition'],['web design','baking']],
   ['Haruto Sato','Photographer: product shots and portraits.','Osaka','JP','Japanese, English',['photography','photo editing'],['composting','bike repair']],
   ['Omar Haddad','Tile maker and Arabic teacher.','Marrakesh','MA','Arabic, French, English',['arabic','tilework'],['illustration','web design']]];
- const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo12',N.demo);
+ const K2=[];for(const p of Q)K2.push(await newKey(p[0]));N.demo=K.concat(K2);store.set('demo13',N.demo);
  const [lu,wa,ha,om]=K2;
  for(let i=0;i<4;i++)await add(K2[i],'JOIN',{name:Q[i][0],bio:Q[i][1],where:Q[i][2],country:Q[i][3],langs:Q[i][4],skills:Q[i][5],learn:Q[i][6],av:['3102103','5503211','1101716','3003307'][i],ref:[jo,am,me,so][i].addr,agreed:GUIDE});
  await add(te,'VOUCH',{to:lu.addr});await add(am,'VOUCH',{to:wa.addr});await add(me,'VOUCH',{to:ha.addr});await add(pr,'VOUCH',{to:om.addr});
@@ -981,7 +1008,7 @@ function applyAppearance(){
 const nameOf=a=>{const m=N.view.members[a];return m?m.name:/^bb[0-9a-f]{38}$/.test(a)?short(a):'a node'};
 const isMe=a=>!!N.me&&N.me.addr===a;
 const meM=()=>N.me&&N.view.members[N.me.addr];
-const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','volunteer','mentors','value','safety','forum','invite','inbox','trades','network','wallet','people','leaders','ledger','guide'];
+const VIEWNAMES=['market','life','skills','events','auctions','sales','give','funding','volunteer','mentors','value','analytics','safety','forum','invite','inbox','trades','network','wallet','people','leaders','ledger','guide'];
 function route(){const v=(location.hash||'#market').slice(1).split('/')[0];return VIEWNAMES.includes(v)?v:'market'}
 const subRoute=()=>{const p=(location.hash||'').slice(1).split('/');return p.length>=3&&p[2]?{k:p[1],id:p[2]}:null};
 function render(){
@@ -996,6 +1023,7 @@ function render(){
  if(v==='value')wireValue();
  if(v==='forum')wireForum();
  if(v==='invite')wireInvite();
+ if(v==='analytics')wireAnalytics();else aHideTip();
  if(v==='inbox'){const el=$('#msgs');if(el)el.scrollTop=el.scrollHeight}
  updateBadges();
  if(v==='funding')openFromHash();
@@ -1167,7 +1195,7 @@ const VIEWS={
  give(){return viewGive()},
  funding(){return viewFunding()},
  volunteer(){return viewVolunteer()},
- mentors(){return viewMentors()},value(){return viewValue()},safety(){return viewSafety()},forum(){return viewForum()},invite(){return viewInvite()},
+ mentors(){return viewMentors()},value(){return viewValue()},analytics(){return viewAnalytics()},safety(){return viewSafety()},forum(){return viewForum()},invite(){return viewInvite()},
  inbox(){return viewInbox()},
  guide(){return GUIDE_HTML()}
 };
@@ -1336,7 +1364,7 @@ function netSide(){
 
 // ================= guide =================
 function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
- <div class="toc">${[['how','How it works'],['trust','Trust and credit'],['disputes','Disputes'],['life','Life areas'],['reviews','Reviews and reputation'],['app','Phone app'],['skills','Skill exchange'],['groups','Group trades'],['events','Events'],['leaders','Leaderboard and badges'],['msg','Messages and alerts'],['give','Giving'],['sales','Yard sales'],['auctions','Auctions'],['photos','Photos and graphics'],['mentor','Mentorship'],['forum','Forum'],['invite','Invites'],['value','Value and safety'],['rules','Community guidelines'],['safety','Safety'],['privacy','What is public'],['run','Running a commons']].map(([i,l])=>`<button class="btn ghost sm" data-act="goto" data-to="g-${i}">${l}</button>`).join('')}</div>
+ <div class="toc">${[['how','How it works'],['trust','Trust and credit'],['disputes','Disputes'],['life','Life areas'],['reviews','Reviews and reputation'],['app','Phone app'],['skills','Skill exchange'],['groups','Group trades'],['events','Events'],['leaders','Leaderboard and badges'],['msg','Messages and alerts'],['give','Giving'],['sales','Yard sales'],['auctions','Auctions'],['photos','Photos and graphics'],['mentor','Mentorship'],['forum','Forum'],['invite','Invites'],['analytics','Analytics'],['value','Value and safety'],['rules','Community guidelines'],['safety','Safety'],['privacy','What is public'],['run','Running a commons']].map(([i,l])=>`<button class="btn ghost sm" data-act="goto" data-to="g-${i}">${l}</button>`).join('')}</div>
  <h2 id="g-how">How ${esc(B.name)} works</h2>
  <p>You post what you can offer and what you are looking for: goods, services or knowledge. Each listing carries a value in hours. When two people agree, the one who receives pays in time credits, or you swap one listing for another and only the difference moves. Nobody ever pays or receives money.</p>
  ${pillarsCard()}
@@ -1378,6 +1406,8 @@ function GUIDE_HTML(){const B=BRANDS[brandId()];return`<article class="guide">
  <ul><li>Eight boards: Introductions, Trading tips, Pricing and value, Looking for, Local groups, Safety and disputes, Mentoring corner, and Ideas for the commons. You can attach one of your listings to a thread.</li><li>Mark posts helpful, and pick the reply that answered your question. Picked answers count toward the Helper badge and your community score.</li><li>Posts are signed, public to members and permanent. Members with a trade or a vouch can report a post; three reports hide it. <a class="lnk" href="#forum">Open the forum</a></li></ul>
  <h2 id="g-invite">Invites</h2>
  <ul><li>Every member has a personal invite link. People who join with it start with 1 extra hour of credit.</li><li>When someone you invited completes a first trade with someone other than you, your credit limit rises by 1 hour, up to 3, and it counts toward the Ambassador badge.</li><li>Invite real people only. Rewards are credit, never money. <a class="lnk" href="#invite">Get your invite link</a></li></ul>
+ <h2 id="g-analytics">Market analytics</h2>
+ <ul><li>Hours traded over time, completed trades, active traders, new listings and how quickly trades finish, each compared with the previous period. Filter every chart by period, life area and country.</li><li>Find demand nobody is meeting: life areas where requests outnumber offers, and requests still waiting for a first offer.</li><li>See what trades were worth in hours in each life area, and where trading happens.</li><li>Your trading: hours you gave and received, how fast you answer proposals, and how your listings compare with the market middle. Every chart has a table view and a CSV download. <a class="lnk" href="#analytics">Open analytics</a></li></ul>
  <h2 id="g-value">Value check, protection and policies</h2>
  <ul><li>The value check compares a listing’s hours with similar offers and trades here, with equal time, and with a rough industry reference. New listings show the typical hours as you type. <a class="lnk" href="#value">Open the value check</a></li><li>Every listing shows a safety check, and every trade shows how far it is through its four protection steps. A policy check flags anything prohibited before you post.</li><li>Policies, the compliance scan and your downloadable barter record are on the <a class="lnk" href="#safety">Trust and safety</a> page.</li></ul>
  <h2 id="g-rules">Community guidelines ${GUIDE}</h2>
@@ -2528,7 +2558,7 @@ function valueResult(q){const r=valueOf(q),V=VVERD[r.verdict],ref=refHour(),um={
  <li><b>Industry reference</b> for work uses rough pay ratios between kinds of work, rounded from typical national wage figures. For things, it turns a local price into hours with your reference hour; used goods are scaled by condition. Real rates vary a lot from place to place, so treat it as a guide.</li>
  <li>The suggestion is the middle of the values available. An ask inside a typical range, or within about a third of the suggestion, counts as fair. Nothing here is binding: you and the other person agree the hours.</li></ul></section>`}
 function viewValue(){const q=UI.vq,sec=SECTORS[q.sector]?q.sector:'services',work=!!WORKSECT[sec],auto=VINDEX.find(v=>v[0]===vskill(q.q));let h=connecting();
- h+=`<section class="card vintro"><h2>Is it worth the hours?</h2><p>Is a listing worth the hours asked? This compares it three ways: what similar things go for on ${esc(BRANDS[brandId()].name)}, equal time, and a rough industry reference. Nothing here handles money. Not sure? Ask other traders in <a class="lnk" href="#forum/b/value">Pricing and value</a>.</p></section>
+ h+=`<section class="card vintro"><h2>Is it worth the hours?</h2><p>Is a listing worth the hours asked? This compares it three ways: what similar things go for on ${esc(BRANDS[brandId()].name)}, equal time, and a rough industry reference. Nothing here handles money. Not sure? Ask other traders in <a class="lnk" href="#forum/b/value">Pricing and value</a>, or compare life areas in <a class="lnk" href="#analytics">Market analytics</a>.</p></section>
  <div class="vwrap"><form id="vform" class="card vform" autocomplete="off" novalidate>
  <label class="f">Life area<select id="vsector" name="sector">${Object.entries(SECTORS).map(([k,x])=>`<option value="${k}" ${k===sec?'selected':''}>${x.l}</option>`).join('')}</select></label>
  <label class="f">What is it?<input id="vq" name="q" maxlength="80" value="${esc(q.q)}" placeholder="for example bike tune-up, piano lesson, armchair"></label>
@@ -2665,6 +2695,178 @@ function fpostDlg(board){if(!meM()){joinDlg();return}const me=N.me.addr,b0=FBOAR
  f=>{const E=f.elements;$('#fbdesc').textContent=FBOARDS[E.board.value].d;$('#fchk').innerHTML=fHints(E.title.value+'\n'+E.body.value)},'Post thread')}
 function fflagDlg(t,r){openDlg(`<h2>Report this post</h2><p class="note">Reports are signed on the ledger. When three members report a post it is hidden for everyone.</p><div class="chk">${Object.entries(FREASONS).map(([k,l],i)=>radio('reason',k,esc(l),!i)).join('')}</div>`,
  async fd=>{const tx=await act('FFLAG',{thread:t,reply:r||null,reason:fv(fd,'reason')});if(!tx)return false;toast('Report recorded')},null,'Report')}
+// ================= market analytics =================
+const APER={'7':{s:'7 days',d:7},'30':{s:'30 days',d:30},'90':{s:'90 days',d:90},'365':{s:'12 months',d:365},all:{s:'All time',d:0}};
+const ADAY=864e5;
+let ATIP={},ACSV={},ATN=0,AWW=0,aWired=false,aRT=0;
+UI.af={per:'90',sec:'',reg:''};UI.atab={};
+const aPl=(n,w,ws)=>`${n} ${n===1?w:(ws||w+'s')}`;
+const aMed=a=>{if(!a.length)return null;const v=a.slice().sort((x,y)=>x-y),i=(v.length-1)/2;return(v[Math.floor(i)]+v[Math.ceil(i)])/2};
+const aQt=(a,p)=>{const v=a.slice().sort((x,y)=>x-y);if(!v.length)return 0;const i=(v.length-1)*p,lo=Math.floor(i),hi=Math.ceil(i);return v[lo]+(v[hi]-v[lo])*(i-lo)};
+const aH=x=>fmt(x)+' h';
+const aDur=ms=>ms==null?'–':ms<36e5?aPl(Math.max(1,Math.round(ms/6e4)),'minute'):ms<2*ADAY?aPl(Math.round(ms/36e5*10)/10,'hour'):aPl(Math.round(ms/ADAY*10)/10,'day');
+const a1=v=>Math.round(v*10)/10;
+const aStep=(max,n)=>[0.25,0.5,1,2,2.5,5,10,20,25,50,100,200,250,500,1000,2000,2500,5000].find(s=>max/s<=n)||10000;
+const aTip=(t,rows)=>{const k='t'+(ATN++);ATIP[k]={t,rows};return k};
+const aUp=(x,y,w,h)=>{const r=a1(Math.min(4,w/2,h));return`M${a1(x)} ${a1(y+h)}V${a1(y+r)}A${r} ${r} 0 0 1 ${a1(x+r)} ${a1(y)}H${a1(x+w-r)}A${r} ${r} 0 0 1 ${a1(x+w)} ${a1(y+r)}V${a1(y+h)}Z`};
+const aDown=(x,y,w,h)=>{const r=a1(Math.min(4,w/2,h));return`M${a1(x)} ${a1(y)}H${a1(x+w)}V${a1(y+h-r)}A${r} ${r} 0 0 1 ${a1(x+w-r)} ${a1(y+h)}H${a1(x+r)}A${r} ${r} 0 0 1 ${a1(x)} ${a1(y+h-r)}Z`};
+const aRight=(x,y,w,h)=>{const r=a1(Math.min(4,h/2,w));return`M${a1(x)} ${a1(y)}H${a1(x+w-r)}A${r} ${r} 0 0 1 ${a1(x+w)} ${a1(y+r)}V${a1(y+h-r)}A${r} ${r} 0 0 1 ${a1(x+w-r)} ${a1(y+h)}H${a1(x)}Z`};
+function aW(half){const m=$('#main');let w=900;if(m&&m.clientWidth){const cs=getComputedStyle(m);w=m.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight)}if(half&&w>=856)w=(w-16)/2;return Math.max(260,Math.round(w-40))}
+function aBuckets(t0,t1,unit){const d=new Date(t0),out=[];d.setHours(0,0,0,0);if(unit==='week')d.setDate(d.getDate()-((d.getDay()+6)%7));if(unit==='month')d.setDate(1);
+ while(d.getTime()<t1&&out.length<400){const s=d.getTime(),D=new Date(s);if(unit==='day')d.setDate(d.getDate()+1);else if(unit==='week')d.setDate(d.getDate()+7);else d.setMonth(d.getMonth()+1);const e=d.getTime();
+  out.push({s,e,l:D.toLocaleDateString(undefined,unit==='month'?{month:'short'}:{month:'short',day:'numeric'}),
+   long:(unit==='month'?D.toLocaleDateString(undefined,{month:'long',year:'numeric'}):unit==='week'?'Week of '+D.toLocaleDateString(undefined,{month:'long',day:'numeric'}):D.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'}))+(e>t1?' (so far)':s<t0?' (from '+new Date(t0).toLocaleDateString(undefined,{month:'short',day:'numeric'})+')':'')})}
+ return out}
+function aCtx(){const f=UI.af,V=N.view,now=Date.now(),P=APER[f.per]||APER['90'];let first=now;for(const m of Object.values(V.members))if(m.joined)first=Math.min(first,m.joined);
+ const span=P.d?P.d*ADAY:Math.max(ADAY,now-first+36e5),t0=now-span,p0=P.d?t0-span:null,unit=P.d?(P.d<=30?'day':P.d<=90?'week':'month'):(span<=45*ADAY?'day':span<=400*ADAY?'week':'month');
+ const ctry=a=>(V.members[a]||{}).country||'';
+ return{f,V,now,t0,p0,unit,per:P.d?P.s:null,cmp:!!P.d&&first<=p0,ctry,secOk:s=>!f.sec||s===f.sec,regOk:(...as)=>!f.reg||as.some(a=>ctry(a)===f.reg),buckets:aBuckets(t0,now+1,unit)}}
+function aMarket(c){const{V,t0,p0,secOk,regOk,ctry}=c,done=[],ended=[],props=[];
+ for(const T of Object.values(V.trades)){const L=V.listings[T.listing];if(!L||!secOk(L.sector)||!regOk(T.provider,T.receiver))continue;
+  props.push({at:T.created,lid:L.id,ok:T.status==='completed',a:T.proposer,b:T.party});
+  if(T.status==='completed'){const fq=T.outcome==='half'?.5:1,q=x=>Math.round((x||0)*fq*4)/4,at=T.doneAt||T.updated,hl=q(T.hours);done.push({tid:T.id,at,took:at-T.created,h:hl+q(T.swapHours),hl,sec:L.sector,a:T.provider,b:T.receiver})}
+  if(T.status==='completed'||T.status==='void'||(T.status==='cancelled'&&T.cancelledFrom==='accepted'))ended.push({at:T.endedAt||T.doneAt||T.updated,ok:T.status==='completed'})}
+ for(const G of Object.values(V.groups||{})){if(G.status!=='completed')continue;for(const l of G.legs){const sec=PSECT[l.pillar];if(!l.paid||!secOk(sec)||!regOk(l.giver,l.receiver))continue;done.push({tid:G.id,g:1,at:G.updated,took:null,h:l.paid,hl:l.paid,sec,a:l.giver,b:l.receiver})}}
+ const win=(a,s,e)=>a.filter(x=>x.at>=s&&(e==null||x.at<e)),cur=win(done,t0),prv=p0==null?null:win(done,p0,t0);
+ const hours=a=>a.reduce((s,x)=>s+x.h,0),cnt=a=>new Set(a.map(x=>x.tid)).size;
+ const lists=Object.values(V.listings).filter(L=>!L.hidden&&secOk(L.sector)&&regOk(L.owner)),lw=(s,e)=>lists.filter(L=>L.created>=s&&(e==null||L.created<e));
+ const lc=lw(t0),lp=p0==null?null:lw(p0,t0),pc=win(props,t0),pp=p0==null?null:win(props,p0,t0),ec=win(ended,t0),ep=p0==null?null:win(ended,p0,t0);
+ const traders=(a,l,p)=>{const s=new Set();for(const x of a){s.add(x.a);s.add(x.b)}for(const L of l)s.add(L.owner);for(const x of p){s.add(x.a);s.add(x.b)}return s.size};
+ const rate=a=>a.length?a.filter(x=>x.ok).length/a.length:null,took=a=>aMed(a.filter(x=>x.took!=null).map(x=>x.took));
+ const xb=a=>{let both=0,cross=0;for(const x of a){if(x.g)continue;const A=ctry(x.a),B=ctry(x.b);if(A&&B){both++;if(A!==B)cross++}}return both?cross/both:null};
+ const K={hours:[hours(cur),prv&&hours(prv)],trades:[cnt(cur),prv&&cnt(prv)],traders:[traders(cur,lc,pc),prv&&traders(prv,lp,pp)],listings:[lc.length,lp&&lp.length],rate:[rate(ec),ep&&rate(ep)],took:[took(cur),prv&&took(prv)],cross:[xb(cur),prv&&xb(prv)]};
+ const series=c.buckets.map(b=>{const xs=cur.filter(x=>x.at>=b.s&&x.at<b.e);return{b,h:hours(xs),n:cnt(xs)}});
+ const sd={};for(const L of lc){const r=sd[L.sector]||(sd[L.sector]={o:0,r:0,oo:0,ro:0});if(L.kind==='offer'){r.o++;if(L.active)r.oo++}else{r.r++;if(L.active)r.ro++}}
+ const th={},sh={};for(const x of cur){(th[x.sec]||(th[x.sec]=[])).push(x.hl);const r=sh[x.sec]||(sh[x.sec]={h:0,t:new Set()});r.h+=x.h;r.t.add(x.tid)}
+ const cy={};for(const x of cur){const A=ctry(x.a),B=ctry(x.b);for(const k of new Set([A,B].filter(Boolean))){const r=cy[k]||(cy[k]={h:0,t:new Set(),m:new Set()});r.h+=x.h;r.t.add(x.tid);for(const a of[x.a,x.b])if(ctry(a)===k)r.m.add(a)}}
+ const pop={};for(const p of pc){const r=pop[p.lid]||(pop[p.lid]={n:0,ok:0});r.n++;if(p.ok)r.ok++}
+ const busy=new Set(Object.values(V.trades).filter(T=>['proposed','accepted','disputed','completed'].includes(T.status)).map(T=>T.listing));
+ const waiting=lc.filter(L=>L.kind==='request'&&L.active&&!busy.has(L.id)).sort((a,b)=>a.created-b.created);
+ // highlights, in plain words
+ const hl=[],per=c.per;
+ const topS=Object.entries(sh).sort((a,b)=>b[1].h-a[1].h)[0];
+ if(topS)hl.push(`<b>${esc(SECTORS[topS[0]].l)}</b> had the most hours traded: ${esc(aH(topS[1].h))} across ${aPl(topS[1].t.size,'trade')}.`);
+ const gap=Object.entries(sd).filter(([,r])=>r.r>r.o).sort((a,b)=>(b[1].r-b[1].o)-(a[1].r-a[1].o)||b[1].r-a[1].r)[0];
+ if(gap)hl.push(`Requests outnumber offers in <b>${esc(SECTORS[gap[0]].l)}</b> (${gap[1].r} to ${gap[1].o}). An offer there is likely to be taken up.`);
+ if(K.took[0]!=null)hl.push(`Half of all trades were completed within <b>${esc(aDur(K.took[0]))}</b> of the first proposal.`);
+ if(per&&K.hours[1]>0&&K.hours[0]>0){const d=Math.round((K.hours[0]-K.hours[1])/K.hours[1]*100);if(Math.abs(d)>=5)hl.push(`Hours traded are <b>${d>0?'up':'down'} ${Math.abs(d)}%</b> on the previous ${esc(per)}.`)}
+ if(waiting.length)hl.push(`${aPl(waiting.length,'request is','requests are')} still waiting for a first offer. See the list below.`);
+ return{cur,K,series,sd,th,sh,cy,pop,waiting,hl}}
+function aDelta(c,p,o){if(c==null||p==null||!o.per)return'';const lbl=`<span> vs previous ${esc(o.per)}</span>`;
+ const d=o.kind==='pp'?Math.round((c-p)*100):p?Math.round((c-p)/p*100):null;
+ if(d===null)return c?`<span class="adelta">New<span>: none in the previous ${esc(o.per)}</span></span>`:'';
+ if(!d)return`<span class="adelta">No change${lbl}</span>`;
+ const up=d>0,good=(o.good||'up')==='up'?up:!up;
+ return`<span class="adelta ${good?'good':'bad'}"><i aria-hidden="true">${up?'▲':'▼'}</i> ${up?'Up':'Down'} ${Math.abs(d)}${o.kind==='pp'?(Math.abs(d)===1?' point':' points'):'%'}${lbl}</span>`}
+const aTile=(l,v,delta,hero)=>`<div class="atile${hero?' ahero':''}"><span class="al">${l}</span><b>${esc(String(v))}</b>${delta||''}</div>`;
+function aXLabels(rows,x0,slot,y){const n=rows.length,every=Math.max(1,Math.ceil(n/Math.max(1,Math.floor(n*slot/58))));let s='';rows.forEach((r,i)=>{if((n-1-i)%every===0)s+=`<text x="${a1(x0+i*slot+slot/2)}" y="${y}" text-anchor="middle" class="vax">${esc(r.l)}</text>`});return s}
+function aCols(rows,o){const W=o.w,H=o.h||210,L0=38,R0=6,T0=20,B0=26,n=rows.length,max=Math.max(...rows.map(r=>r.v),0)||1,step=aStep(max,4),top=Math.ceil(max/step-1e-9)*step,pw=W-L0-R0,ph=H-T0-B0,sy=v=>T0+ph-v/top*ph,slot=pw/n,bw=Math.max(2,Math.min(24,slot-Math.max(2,slot*.3)));
+ let s=`<svg class="achart" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(o.aria)}">`;
+ for(let v=0;v<=top+1e-9;v+=step){const y=a1(sy(v));s+=`<line x1="${L0}" x2="${W-R0}" y1="${y}" y2="${y}" class="${v?'vgrid':'azero'}"/><text x="${L0-6}" y="${a1(y+4)}" text-anchor="end" class="vax">${fmt(v)}</text>`}
+ const mi=rows.reduce((b,r,i)=>r.v>rows[b].v?i:b,0),lab=new Set([mi,n-1]);
+ rows.forEach((r,i)=>{const x=L0+i*slot,bx=x+(slot-bw)/2,y=sy(r.v),h=T0+ph-y;
+  s+=`<g class="acol" tabindex="0" data-tip="${r.tip}" aria-label="${esc(r.aria)}"><rect class="ahit" x="${a1(x)}" y="${T0}" width="${a1(slot)}" height="${ph}"/>${r.v>0?`<path class="abar" d="${aUp(bx,y,bw,h)}"/>`:''}</g>`;
+  if(r.v>0&&lab.has(i))s+=`<text x="${a1(bx+bw/2)}" y="${a1(y-6)}" text-anchor="middle" class="alab">${esc(o.fv(r.v))}</text>`});
+ return s+aXLabels(rows,L0,slot,H-8)+'</svg>'}
+function aDiv(rows,o){const W=o.w,H=o.h||230,L0=38,R0=6,T0=14,B0=26,n=rows.length,max=Math.max(.25,...rows.flatMap(r=>[r.a,r.b])),step=aStep(max*1.2,2),top=Math.ceil(max*1.2/step-1e-9)*step,pw=W-L0-R0,ph=H-T0-B0,mid=a1(T0+ph/2),sc=v=>v/top*(ph/2-1),slot=pw/n,bw=Math.max(2,Math.min(24,slot-Math.max(2,slot*.3)));
+ let s=`<svg class="achart" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(o.aria)}">`;
+ for(let v=step;v<=top+1e-9;v+=step)for(const sg of[1,-1]){const y=a1(mid-sg*(sc(v)+1));s+=`<line x1="${L0}" x2="${W-R0}" y1="${y}" y2="${y}" class="vgrid"/><text x="${L0-6}" y="${a1(y+4)}" text-anchor="end" class="vax">${fmt(v)}</text>`}
+ s+=`<line x1="${L0}" x2="${W-R0}" y1="${mid}" y2="${mid}" class="azero"/><text x="${L0-6}" y="${a1(mid+4)}" text-anchor="end" class="vax">0</text>`;
+ const ma=rows.reduce((b,r,i)=>r.a>rows[b].a?i:b,0),mb=rows.reduce((b,r,i)=>r.b>rows[b].b?i:b,0);
+ rows.forEach((r,i)=>{const x=L0+i*slot,bx=x+(slot-bw)/2;
+  s+=`<g class="acol" tabindex="0" data-tip="${r.tip}" aria-label="${esc(r.aria)}"><rect class="ahit" x="${a1(x)}" y="${T0}" width="${a1(slot)}" height="${ph}"/>${r.a>0?`<path class="as1" d="${aUp(bx,mid-1-sc(r.a),bw,sc(r.a))}"/>`:''}${r.b>0?`<path class="as2" d="${aDown(bx,mid+1,bw,sc(r.b))}"/>`:''}</g>`;
+  if(i===ma&&r.a>0)s+=`<text x="${a1(bx+bw/2)}" y="${a1(mid-1-sc(r.a)-6)}" text-anchor="middle" class="alab">${esc(fmt(r.a))}</text>`;
+  if(i===mb&&r.b>0)s+=`<text x="${a1(bx+bw/2)}" y="${a1(mid+1+sc(r.b)+14)}" text-anchor="middle" class="alab">${esc(fmt(r.b))}</text>`});
+ return s+aXLabels(rows,L0,slot,H-8)+'</svg>'}
+function aHBars(rows,ser,o){const W=o.w,ph=W<520,LW=ph?0:Math.min(170,Math.round(W*.32)),R0=48,bh=ser.length>1?10:14,bars=ser.length*bh+(ser.length-1)*2,LH=ph?20:0,RH=LH+bars+16,H=rows.length*RH+4,max=Math.max(1e-9,...rows.flatMap(r=>ser.map(q=>r[q.k]))),sx=v=>v/max*(W-LW-R0);
+ let s=`<svg class="achart" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(o.aria)}"><line x1="${LW}" x2="${LW}" y1="2" y2="${H-6}" class="azero"/>`;
+ rows.forEach((r,i)=>{const y0=i*RH+4,yb=y0+LH;
+  s+=`<g class="arow" tabindex="0" data-tip="${r.tip}" aria-label="${esc(r.aria)}"><rect class="ahit" x="0" y="${y0-4}" width="${W}" height="${RH}"/>`;
+  s+=ph?`<text x="2" y="${y0+12}" class="vlab">${esc(r.l)}</text>`:`<text x="${LW-10}" y="${a1(yb+bars/2+4.5)}" text-anchor="end" class="vlab">${esc(clip(r.l,22))}</text>`;
+  ser.forEach((q,j)=>{const v=r[q.k],y=yb+j*(bh+2),w=sx(v);if(v>0)s+=`<path class="${q.c}" d="${aRight(LW+1,y,w,bh)}"/>`;s+=`<text x="${a1(LW+1+w+6)}" y="${a1(y+bh-1)}" class="alab">${esc(o.fv(v))}</text>`});
+  s+='</g>'});
+ return s+'</svg>'}
+function aRange(rows,o){const W=o.w,ph=W<520,LW=ph?0:Math.min(170,Math.round(W*.32)),R0=16,LH=ph?32:0,RH=LH+38,T0=6,AX=24,H=T0+rows.length*RH+AX,max=Math.max(.5,...rows.flatMap(r=>r.vals))*1.08,step=aStep(max,ph?4:6),top=Math.ceil(max/step-1e-9)*step,sx=v=>LW+4+v/top*(W-LW-R0-4);
+ let s=`<svg class="achart" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(o.aria)}">`;
+ for(let v=0;v<=top+1e-9;v+=step){const x=a1(sx(v));s+=`<line x1="${x}" x2="${x}" y1="${T0}" y2="${H-AX+2}" class="vgrid"/><text x="${x}" y="${H-6}" text-anchor="middle" class="vax">${fmt(v)} h</text>`}
+ rows.forEach((r,i)=>{const y0=T0+i*RH,yc=y0+LH+19,n=r.vals.length,md=aMed(r.vals),q1=aQt(r.vals,.25),q3=aQt(r.vals,.75);
+  s+=`<g class="arow" tabindex="0" data-tip="${r.tip}" aria-label="${esc(r.aria)}"><rect class="ahit" x="0" y="${y0}" width="${W}" height="${RH}"/>`;
+  s+=ph?`<text x="2" y="${y0+13}" class="vlab">${esc(r.l)}</text><text x="2" y="${y0+27}" class="vsub">${esc(r.sub)}</text>`:`<text x="${LW-10}" y="${yc-2}" text-anchor="end" class="vlab">${esc(clip(r.l,22))}</text><text x="${LW-10}" y="${yc+12}" text-anchor="end" class="vsub">${esc(r.sub)}</text>`;
+  if(n>=3)s+=`<rect x="${a1(sx(q1))}" y="${yc-8}" width="${a1(Math.max(3,sx(q3)-sx(q1)))}" height="16" rx="4" class="vband"/>`;
+  s+=r.vals.slice(0,60).map((v,j)=>`<circle cx="${a1(sx(v))}" cy="${yc+((j%3)-1)*5}" r="4" class="vdot"/>`).join('');
+  s+=`<rect x="${a1(sx(md)-1.5)}" y="${yc-13}" width="3" height="26" rx="1.5" class="vtick"/></g>`});
+ return s+'</svg>'}
+function aTable(k,name,head,rows){ACSV[k]={name,rows:[head,...rows]};
+ return`<div class="atblw"><table class="atbl"><thead><tr>${head.map((h,i)=>`<th scope="col"${i?' class="n"':''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((v,i)=>i?`<td class="n">${esc(typeof v==='number'?fmt(v):v)}</td>`:`<th scope="row">${esc(v)}</th>`).join('')}</tr>`).join('')}</tbody></table></div><button type="button" class="btn ghost sm" data-act="acsv" data-k="${k}">Download CSV</button>`}
+function aCard(k,title,sub,chart,table,legend){const t=!!UI.atab[k]&&!!table;
+ return`<section class="card acard" id="ac-${k}"><div class="ahead"><h3>${title}</h3>${table?`<button type="button" class="btn ghost sm" data-act="atab" data-k="${k}" aria-pressed="${t}">${t?'Show chart':'Show table'}</button>`:''}</div>${sub?`<p class="note">${sub}</p>`:''}<div class="abody">${t?table:(table?legend||'':'')+chart}</div></section>`}
+const aLeg=(a,b)=>`<ul class="aleg"><li><i class="k1"></i>${a}</li><li><i class="k2"></i>${b}</li></ul>`;
+function viewAnalytics(){ATIP={};ACSV={};ATN=0;const c=aCtx(),M=aMarket(c),{f,V,per,unit}=c,K=M.K,W=aW(false),W2=aW(true);AWW=W;let h=connecting();
+ const scope=[per?'Last '+per:'All time',f.sec?SECTORS[f.sec].l:'all life areas',f.reg?regionName(f.reg):'everywhere'].join(' · '),none=`<div class="empty">No completed trades in this period${f.sec||f.reg?' for these filters':''} yet.</div>`;
+ const cs=[...new Set(Object.values(V.members).map(m=>m.country).filter(Boolean))].sort((a,b)=>regionName(a).localeCompare(regionName(b)));
+ h+=`<div class="afilters" role="group" aria-label="Filters for every chart on this page"><div class="aseg" role="group" aria-label="Period">${Object.entries(APER).map(([k,p])=>`<button type="button" class="${k===f.per?'on':''}" data-act="aper" data-p="${k}" aria-pressed="${k===f.per}">${p.s}</button>`).join('')}</div>
+ <label class="asel"><span class="sr">Life area</span><select id="asec"><option value="">All life areas</option>${Object.entries(SECTORS).map(([k,s])=>`<option value="${k}" ${k===f.sec?'selected':''}>${esc(s.l)}</option>`).join('')}</select></label>
+ <label class="asel"><span class="sr">Region</span><select id="areg"><option value="">Everywhere</option>${cs.map(k=>`<option value="${esc(k)}" ${k===f.reg?'selected':''}>${esc(regionName(k))}</option>`).join('')}</select></label>
+ ${meM()?'<button type="button" class="lnk ajump" data-act="ajump">Jump to your trading</button>':''}</div>`;
+ const pd=(i,o)=>c.cmp?aDelta(K[i][0],K[i][1],{...(o||{}),per}):'';
+ h+=`<h2 class="msec">The market</h2><section class="card aglance"><div class="akpi">${aTile('Hours traded',aH(K.hours[0]),pd('hours'),true)}${aTile('Trades completed',K.trades[0],pd('trades'))}${aTile('Active traders',K.traders[0],pd('traders'))}${aTile('New listings',K.listings[0],pd('listings'))}${aTile('Agreed trades completed',K.rate[0]==null?'–':Math.round(K.rate[0]*100)+'%',pd('rate',{kind:'pp'}))}${aTile('Median time to complete',aDur(K.took[0]),pd('took',{good:'down'}))}${aTile('Trades across borders',K.cross[0]==null?'–':Math.round(K.cross[0]*100)+'%',pd('cross',{kind:'pp'}))}</div>
+ ${M.hl.length?`<h3 class="ahlh">Highlights</h3><ul class="ahl">${M.hl.map(x=>`<li>${x}</li>`).join('')}</ul>`:''}<p class="note">${esc(scope)}. Counts completed trades between members, including group trades, from the public ledger.${per&&!c.cmp?` There is no comparison with the previous ${esc(per)} yet, because the ledger is younger than that.`:''}</p></section>`;
+ const U={day:'day',week:'week',month:'month'}[unit];
+ const hrows=M.series.map(x=>({l:x.b.l,v:x.h,tip:aTip(x.b.long,[[aH(x.h),'traded'],[String(x.n),x.n===1?'trade completed':'trades completed']]),aria:`${x.b.long}: ${fmt(x.h)} hours, ${aPl(x.n,'trade')}`}));
+ h+=aCard('hours','Hours traded',`Hours from completed trades, per ${U}.`,M.cur.length?aCols(hrows,{w:W,fv:aH,aria:`Hours traded per ${U}, ${scope}`}):none,M.cur.length?aTable('hours',`barterbloc-hours-${f.per}.csv`,[U[0].toUpperCase()+U.slice(1),'Hours traded','Trades completed'],M.series.map(x=>[x.b.long,x.h,x.n])):'');
+ const sdr=Object.entries(M.sd).sort((a,b)=>(b[1].o+b[1].r)-(a[1].o+a[1].r));
+ const sdRows=sdr.map(([k,r])=>({l:SECTORS[k].l,a:r.o,b:r.r,tip:aTip(SECTORS[k].l,[[String(r.o),`${r.o===1?'offer':'offers'} (${r.oo} still open)`,'var(--fc1)'],[String(r.r),`${r.r===1?'request':'requests'} (${r.ro} still open)`,'var(--fc2)']]),aria:`${SECTORS[k].l}: ${aPl(r.o,'offer')}, ${aPl(r.r,'request')}`}));
+ const thr=Object.entries(M.th).sort((a,b)=>b[1].length-a[1].length);
+ const thRows=thr.map(([k,v])=>({l:SECTORS[k].l,sub:aPl(v.length,'trade'),vals:v,tip:aTip(SECTORS[k].l,[[aH(aMed(v)),'median per trade'],...(v.length>=3?[[`${fmt(Math.round(aQt(v,.25)*100)/100)}–${fmt(Math.round(aQt(v,.75)*100)/100)} h`,'middle half of trades']]:[]),[String(v.length),v.length===1?'trade':'trades']]),aria:`${SECTORS[k].l}: median ${fmt(aMed(v))} hours over ${aPl(v.length,'trade')}`}));
+ h+=`<div class="agrid2">${aCard('supply','Offers and requests by life area','New listings posted in this period. Where requests outnumber offers, there is demand nobody is meeting yet.',sdRows.length?aHBars(sdRows,[{k:'a',c:'as1'},{k:'b',c:'as2'}],{w:W2,fv:v=>String(v),aria:`Offers and requests by life area, ${scope}`}):'<div class="empty">No new listings in this period.</div>',sdRows.length?aTable('supply',`barterbloc-supply-${f.per}.csv`,['Life area','Offers','Offers still open','Requests','Requests still open'],sdr.map(([k,r])=>[SECTORS[k].l,r.o,r.oo,r.r,r.ro])):'',aLeg('Offers','Requests'))}
+ ${aCard('typical','Hours per trade by life area','What completed trades were worth in hours. Set your price with the <a class="lnk" href="#value">Value check</a>.',thRows.length?aRange(thRows,{w:W2,aria:`Hours per completed trade by life area, ${scope}`}):none,thRows.length?aTable('typical',`barterbloc-typical-hours-${f.per}.csv`,['Life area','Trades','Median hours','Lower quartile','Upper quartile'],thr.map(([k,v])=>[SECTORS[k].l,v.length,aMed(v),Math.round(aQt(v,.25)*100)/100,Math.round(aQt(v,.75)*100)/100])):'','<ul class="vleg"><li><i class="b"></i>Middle half of trades</li><li><i class="t"></i>Median</li><li><i class="d"></i>One trade</li></ul>')}</div>`;
+ const cyr=Object.entries(M.cy).sort((a,b)=>b[1].h-a[1].h),cTop=cyr.slice(0,7),cRest=cyr.slice(7);
+ const cRows=cTop.map(([k,r])=>({l:regionName(k),v:r.h,tip:aTip(regionName(k),[[aH(r.h),'traded'],[String(r.t.size),r.t.size===1?'trade':'trades'],[String(r.m.size),r.m.size===1?'member trading':'members trading']]),aria:`${regionName(k)}: ${fmt(r.h)} hours, ${aPl(r.t.size,'trade')}`}));
+ if(cRest.length){const hh=cRest.reduce((s,[,r])=>s+r.h,0);cRows.push({l:`Other (${cRest.length})`,v:hh,tip:aTip(`${aPl(cRest.length,'other country','other countries')}`,[[aH(hh),'traded']]),aria:`Other countries: ${fmt(hh)} hours`})}
+ const popRows=Object.entries(M.pop).map(([id,r])=>({L:V.listings[id],...r})).filter(x=>x.L&&!x.L.hidden).sort((a,b)=>b.n-a.n||b.ok-a.ok).slice(0,6);
+ h+=`<div class="agrid2">${aCard('where','Where trading happens',`Hours from completed trades, counted for each member’s country. A trade between two countries counts for both.${K.cross[0]!=null?` ${Math.round(K.cross[0]*100)}% of trades crossed a border.`:''}`,cRows.length?aHBars(cRows,[{k:'v',c:'abar'}],{w:W2,fv:aH,aria:`Hours traded by country, ${scope}`}):none,cRows.length?aTable('where',`barterbloc-countries-${f.per}.csv`,['Country','Hours traded','Trades','Members trading'],cyr.map(([k,r])=>[regionName(k),r.h,r.t.size,r.m.size])):'')}
+ <section class="card acard"><div class="ahead"><h3>Most popular listings</h3></div><p class="note">Listings that drew the most proposals in this period.</p>${popRows.length?`<div class="atblw"><table class="atbl"><thead><tr><th scope="col">Listing</th><th scope="col" class="n">Asking</th><th scope="col" class="n">Proposals</th><th scope="col" class="n">Completed</th></tr></thead><tbody>${popRows.map(x=>`<tr><th scope="row"><button type="button" class="lnk" data-act="detail" data-id="${esc(x.L.id)}">${esc(x.L.title)}</button><small>${esc(SECTORS[x.L.sector].l)} · ${esc(nameOf(x.L.owner))}</small></th><td class="n">${esc(aH(x.L.hours))}</td><td class="n">${x.n}</td><td class="n">${x.ok}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No proposals in this period yet.</div>'}</section></div>`;
+ h+=`<section class="card acard"><div class="ahead"><h3>Requests waiting for an offer</h3></div><p class="note">Open requests posted in this period that nobody has offered on yet, longest waiting first.</p>${M.waiting.length?`<ul class="alist">${M.waiting.slice(0,6).map(L=>`<li><div><button type="button" class="lnk" data-act="detail" data-id="${esc(L.id)}">${esc(L.title)}</button><small>${esc(SECTORS[L.sector].l)} · asks ${esc(aH(L.hours))} · ${esc(nameOf(L.owner))} · waiting ${esc(aDur(Date.now()-L.created))}</small></div>${isMe(L.owner)?'<span class="badge">yours</span>':'<button type="button" class="btn ghost sm" data-act="detail" data-id="'+esc(L.id)+'">Make an offer</button>'}</li>`).join('')}</ul>${M.waiting.length>6?`<p class="note">And ${M.waiting.length-6} more in the <a class="lnk" href="#market">market</a>.</p>`:''}`:'<div class="empty">Every request in this period has at least one offer.</div>'}</section>`;
+ return h+aMine(c)}
+function aMine(c){const m=meM();
+ if(!m)return`<h2 class="msec" id="amine">Your trading</h2><section class="card"><p>Join the commons to see your own numbers here: hours you gave and received, how quickly you answer proposals, and how your listings compare with the market.</p><div class="acts"><button class="btn" data-act="join">Join the commons</button></div></section>`;
+ const{V,t0,p0,per,unit,secOk,f}=c,me=m.addr,recs=[];
+ for(const T of Object.values(V.trades)){if(T.status!=='completed'||(T.provider!==me&&T.receiver!==me))continue;const L=V.listings[T.listing];if(!L||!secOk(L.sector))continue;
+  const fq=T.outcome==='half'?.5:1,q=x=>Math.round((x||0)*fq*4)/4,hh=q(T.hours),sh=q(T.swapHours),iP=T.provider===me;recs.push({at:T.doneAt||T.updated,gave:iP?hh:sh,got:iP?sh:hh})}
+ for(const G of Object.values(V.groups||{})){if(G.status!=='completed'||!G.members.includes(me))continue;let g=0,r=0,any=false;for(const l of G.legs){if(!l.paid||!secOk(PSECT[l.pillar]))continue;if(l.giver===me){g+=l.paid;any=true}if(l.receiver===me){r+=l.paid;any=true}}if(any)recs.push({at:G.updated,gave:g,got:r})}
+ const cur=recs.filter(x=>x.at>=t0),prv=p0==null?null:recs.filter(x=>x.at>=p0&&x.at<t0),sg=a=>a.reduce((s,x)=>s+x.gave,0),sr=a=>a.reduce((s,x)=>s+x.got,0);
+ const recv=Object.values(V.trades).filter(T=>T.party===me&&T.proposer!==me&&V.listings[T.listing]&&secOk(V.listings[T.listing].sector)),inW=recv.filter(T=>T.created>=t0);
+ const acc=T=>!!T.acceptedAt||['accepted','completed','disputed','void'].includes(T.status)||(T.status==='cancelled'&&T.cancelledFrom==='accepted'),dec=T=>T.status==='cancelled'&&T.cancelledFrom==='proposed'&&T.cancelledBy===me;
+ const ans=inW.filter(T=>acc(T)||dec(T)),rt=aMed(ans.map(T=>T.acceptedAt?T.acceptedAt-T.created:dec(T)?T.updated-T.created:null).filter(x=>x!=null)),ar=ans.length?Math.round(ans.filter(acc).length/ans.length*100)+'%':'–',wait=recv.filter(T=>T.status==='proposed').length;
+ const pd=(a,b,o)=>c.cmp?aDelta(a,b,{...(o||{}),per}):'';
+ let h=`<h2 class="msec" id="amine">Your trading</h2><section class="card"><div class="akpi amine">${aTile('Hours you gave',aH(sg(cur)),prv&&pd(sg(cur),sg(prv)))}${aTile('Hours you received',aH(sr(cur)),prv&&pd(sr(cur),sr(prv)))}${aTile('Trades completed',cur.length,prv&&pd(cur.length,prv.length))}${aTile('Median reply to proposals',aDur(rt))}${aTile('Proposals you accepted',ar)}${aTile('Balance now',(m.bal>0?'+':m.bal<0?'−':'')+aH(Math.abs(m.bal)))}</div>
+ ${wait?`<p class="note">${aPl(wait,'proposal is','proposals are')} waiting for your answer. <a class="lnk" href="#trades">Open My trades</a></p>`:''}<p class="note">Reply time counts from a proposal on one of your listings to your accepting or declining it.</p></section>`;
+ const U={day:'day',week:'week',month:'month'}[unit];
+ const rows=c.buckets.map(b=>{const xs=cur.filter(x=>x.at>=b.s&&x.at<b.e),g=sg(xs),r=sr(xs);return{l:b.l,a:g,b:r,long:b.long,tip:aTip(b.long,[[aH(g),'you gave','var(--fc1)'],[aH(r),'you received','var(--fc2)'],[(g-r>0?'+':g-r<0?'−':'')+aH(Math.abs(g-r)),'net']]),aria:`${b.long}: gave ${fmt(g)} hours, received ${fmt(r)} hours`}});
+ h+=aCard('mine','Hours you gave and received',`Per ${U}. Hours you gave raise your balance; hours you received lower it.`,cur.length?aDiv(rows,{w:aW(false),aria:`Hours you gave and received per ${U}`}):`<div class="empty">You have no completed trades in this period${f.sec?' in this life area':''}.</div>`,cur.length?aTable('mine',`barterbloc-my-hours-${f.per}.csv`,[U[0].toUpperCase()+U.slice(1),'Hours given','Hours received','Net'],rows.map(r=>[r.long,r.a,r.b,Math.round((r.a-r.b)*100)/100])):'',aLeg('You gave','You received'));
+ const mine=Object.values(V.listings).filter(L=>L.owner===me&&!L.hidden&&secOk(L.sector)&&(L.active||L.created>=t0)).sort((a,b)=>b.active-a.active||b.created-a.created).slice(0,12);
+ const pc={};for(const T of Object.values(V.trades))if(T.listing&&T.created>=t0)pc[T.listing]=(pc[T.listing]||0)+1;
+ h+=`<section class="card acard"><div class="ahead"><h3>Your listings</h3></div><p class="note">Proposals are counted for this period. The market middle compares all similar open offers and completed trades.</p>${mine.length?`<div class="atblw"><table class="atbl"><thead><tr><th scope="col">Listing</th><th scope="col" class="n">You ask</th><th scope="col" class="n">Market middle</th><th scope="col" class="n">Proposals</th><th scope="col" class="n">Traded</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>${mine.map(L=>{const ms=L.kind==='offer'&&!L.auction?marketStats({id:L.id,title:L.title,sector:L.sector,unit:L.unit}):null,mid=ms&&ms.n?ms.med:null,d=mid?L.hours/mid:null;
+  return`<tr><th scope="row"><button type="button" class="lnk" data-act="detail" data-id="${esc(L.id)}">${esc(L.title)}</button><small>${L.kind==='offer'?'Offer':'Request'} · ${esc(SECTORS[L.sector].l)}${L.active?'':' · closed'}</small></th><td class="n">${esc(aH(L.hours))}</td><td class="n">${mid==null?'–':esc(aH(Math.round(mid*4)/4))}${d&&(d>1.4||d<0.7)?`<small>${d>1?'above':'below'} the middle</small>`:''}</td><td class="n">${pc[L.id]||0}</td><td class="n">${L.done?aPl(L.done,'time'):'Not yet'}</td><td>${L.kind==='offer'&&L.active&&!L.auction?`<button type="button" class="btn ghost sm" data-act="vfrom" data-id="${esc(L.id)}">Check value</button>`:''}</td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty">You have no listings here yet. <button type="button" class="lnk" data-act="post">Post a listing</button></div>'}</section>`;
+ const mySec=new Set(Object.values(V.listings).filter(L=>L.owner===me&&L.active&&L.kind==='offer').map(L=>L.sector)),sk=(m.skills||[]).map(s=>String(s).toLowerCase()).filter(s=>s.length>2);
+ const asked=new Set(Object.values(V.trades).filter(T=>T.proposer===me&&T.status!=='cancelled').map(T=>T.listing));
+ const fit=Object.values(V.listings).filter(L=>L.kind==='request'&&L.active&&!L.hidden&&L.owner!==me&&secOk(L.sector)&&!asked.has(L.id)).map(L=>{const t=(L.title+' '+L.desc).toLowerCase(),hit=sk.find(s=>t.includes(s));return{L,hit,sc:(hit?2:0)+(mySec.has(L.sector)?1:0)}}).filter(x=>x.sc).sort((a,b)=>b.sc-a.sc||b.L.created-a.L.created).slice(0,4);
+ h+=`<section class="card acard"><div class="ahead"><h3>Requests you could answer</h3></div><p class="note">Open requests that mention your skills or fall in a life area you offer in.</p>${fit.length?`<ul class="alist">${fit.map(({L,hit})=>`<li><div><button type="button" class="lnk" data-act="detail" data-id="${esc(L.id)}">${esc(L.title)}</button><small>${esc(SECTORS[L.sector].l)} · asks ${esc(aH(L.hours))} · ${esc(nameOf(L.owner))}${hit?` · mentions “${esc(hit)}”`:''}</small></div><button type="button" class="btn ghost sm" data-act="detail" data-id="${esc(L.id)}">Make an offer</button></li>`).join('')}</ul>`:'<div class="empty">No open requests match your skills right now. Add skills to your profile in the <a class="lnk" href="#wallet">wallet</a> to see more.</div>'}</section>`;
+ return h}
+function aHideTip(){const t=$('#atip');if(t){t.hidden=true;t.dataset.k=''}}
+function aShowTip(el,x,y){const d=ATIP[el.dataset.tip];if(!d)return;let t=$('#atip');if(!t){t=document.createElement('div');t.id='atip';t.setAttribute('role','tooltip');t.hidden=true;document.body.appendChild(t)}
+ if(t.dataset.k!==el.dataset.tip){t.dataset.k=el.dataset.tip;t.replaceChildren();const p0=document.createElement('p');p0.className='att';p0.textContent=d.t;t.appendChild(p0);
+  for(const [v,l,col] of d.rows){const p=document.createElement('p');if(col){const i=document.createElement('i');i.style.background=col;p.appendChild(i)}const b=document.createElement('b');b.textContent=v;p.append(b,document.createTextNode(' '+l));t.appendChild(p)}}
+ t.hidden=false;const r=t.getBoundingClientRect();let L=x+14,T=y-r.height-12;if(L+r.width>innerWidth-8)L=x-r.width-14;if(L<8)L=8;if(T<8)T=y+18;t.style.left=L+'px';t.style.top=T+'px'}
+function wireAnalytics(){aHideTip();
+ for(const [id,k] of [['asec','sec'],['areg','reg']]){const s=$('#'+id);if(s&&!s.dataset.w){s.dataset.w='1';s.addEventListener('change',()=>{UI.af[k]=s.value;render()})}}
+ if(aWired)return;aWired=true;const pick=e=>e.target&&e.target.closest?e.target.closest('#main .achart [data-tip]'):null;
+ document.addEventListener('pointermove',e=>{const el=pick(e);if(el)aShowTip(el,e.clientX,e.clientY);else if($('#atip')&&!$('#atip').hidden)aHideTip()},{passive:true});
+ document.addEventListener('pointerdown',e=>{const el=pick(e);if(el)aShowTip(el,e.clientX,e.clientY);else aHideTip()},{passive:true});
+ document.addEventListener('focusin',e=>{const el=pick(e);if(el){const r=el.getBoundingClientRect();aShowTip(el,r.left+r.width/2,r.top+8)}else aHideTip()});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')aHideTip()});
+ addEventListener('scroll',()=>{const a=document.activeElement,el=a&&a.closest?a.closest('#main .achart [data-tip]'):null;if(el){const r=el.getBoundingClientRect();aShowTip(el,r.left+r.width/2,r.top+8)}else aHideTip()},{passive:true});
+ addEventListener('resize',()=>{clearTimeout(aRT);aRT=setTimeout(()=>{if(route()==='analytics'&&Math.abs(aW(false)-AWW)>24)render()},200)})}
 function viewGive(){const V=N.view,m=meM(),S=V.stats;let h=connecting();
  const C=Object.values(V.causes).filter(c=>c.active).sort((a,b)=>(b.verified-a.verified)||(b.raised-a.raised));
  const gifts=Object.values(V.listings).filter(L=>L.active&&!L.hidden&&L.kind==='offer'&&!L.auction&&(L.hours===0||L.cause)&&saleOk(L,V));
@@ -2902,10 +3104,10 @@ function flagRevDlg(id){openDlg(`<h2>Report this review</h2><p class="note">When
 const isApp=()=>'app' in document.documentElement.dataset;
 function applyLayout(){const r=document.documentElement,small=matchMedia('(max-width: 720px)').matches,l=UI.layout;
  if(l==='site'||(l==='auto'&&!small))delete r.dataset.app;else r.dataset.app=small?'phone':'wide'}
-const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',volunteer:'Volunteer hours',mentors:'Mentorship',value:'Value check',safety:'Trust and safety',forum:'Forum',invite:'Invite friends',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
+const TITLES={market:'Market',life:'Life areas',skills:'Skill exchange',events:'Events',auctions:'Auctions',sales:'Yard sales',give:'Give',funding:'Funding tracker',volunteer:'Volunteer hours',mentors:'Mentorship',value:'Value check',analytics:'Market analytics',safety:'Trust and safety',forum:'Forum',invite:'Invite friends',inbox:'Messages',trades:'My trades',network:'Network',wallet:'Wallet',people:'Community',leaders:'Leaderboard',ledger:'Ledger',guide:'Guide'};
 function appHead(v){return`<div class="apphead"><h2 class="vt">${v==='funding'&&(subRoute()||{}).k==='c'?'Impact report':v==='volunteer'&&(subRoute()||{}).k==='co'?'Team report':TITLES[v]}</h2>${v==='market'&&N.mode==='sandbox'?'<p class="note">Sandbox: demo data kept in this browser. Switch to the live commons under More.</p>':''}</div>${v==='market'?`<nav class="quick" aria-label="Shortcuts">${[['life','Life areas'],['skills','Skills'],['events','Events'],['auctions','Auctions'],['sales','Yard sales'],['give','Give'],['network','Network'],['people','Community'],['leaders','Leaderboard'],['mentors','Mentors'],['value','Value check'],['safety','Safety']].map(([k,l])=>`<a href="#${k}">${l}</a>`).join('')}</nav>`:''}`}
 function setN(v,n){const e=document.querySelector('#appbar [data-v='+v+'] .n');if(e){e.textContent=n>99?'99+':String(n);e.hidden=!n}}
-const SICON={forum:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5h12v8.5H8l-4.5 3.5z"/><path d="M15.5 8.5h5v8.5l-3-2.2h-6.5V13"/></svg>',
+const SICON={analytics:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 20.5h17M6.5 20.5v-6M11 20.5V8M15.5 20.5v-9M20 20.5V4.5"/></svg>',forum:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5h12v8.5H8l-4.5 3.5z"/><path d="M15.5 8.5h5v8.5l-3-2.2h-6.5V13"/></svg>',
  invite:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19.5v-1a5.5 5.5 0 0 1 11 0v1M18.5 8v6M15.5 11h6"/></svg>',mentors:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="7.5" r="2.8"/><path d="M3.5 20v-1.5a5 5 0 0 1 10 0V20"/><circle cx="17" cy="10" r="2.2"/><path d="M14.5 20v-.8a3 3 0 0 1 6 0v.8"/></svg>',
  value:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M7 20h10M5 7h14"/><path d="M7 7l-3 6a3 3 0 0 0 6 0zM17 7l-3 6a3 3 0 0 0 6 0z"/></svg>',
  safety:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.4" stroke-linecap="round"/></svg>',volunteer:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/><path d="M4 20.5l3-3"/></svg>',funding:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c6 0 6 12 12 12h3M3 18h3c6 0 6-12 12-12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',leaders:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5.5a4 4 0 0 1-8 0zM8 6H5v1.2A3 3 0 0 0 8 10.2M16 6h3v1.2a3 3 0 0 1-3 3M12 13.5V17M8.5 20h7M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',network:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7l10 0M6.5 8l4.5 8M17.5 9l-4.5 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
@@ -2913,7 +3115,7 @@ const SICON={forum:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" 
  ledger:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 7.5h4v5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
  guide:'<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17.2v.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'};
 function moreDlg(){const v=route(),ids=idList();
- const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['volunteer','Volunteer hours',SICON.volunteer],['mentors','Mentorship',SICON.mentors],['value','Value check',SICON.value],['safety','Trust and safety',SICON.safety],['forum','Forum',SICON.forum],['invite','Invite friends',SICON.invite],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
+ const sec=[['life','Life areas',SECICON.housing],['skills','Skills',SICON.skills],['events','Events',SICON.events],['auctions','Auctions',ICON.gavel],['sales','Yard sales',ICON.tag],['give','Give',ICON.gift],['funding','Funding',SICON.funding],['volunteer','Volunteer hours',SICON.volunteer],['mentors','Mentorship',SICON.mentors],['value','Value check',SICON.value],['analytics','Market analytics',SICON.analytics],['safety','Trust and safety',SICON.safety],['forum','Forum',SICON.forum],['invite','Invite friends',SICON.invite],['network','Network',SICON.network],['wallet','Wallet',SICON.wallet],['leaders','Leaderboard',SICON.leaders],['people','Community',ICON.users],['ledger','Ledger',SICON.ledger],['guide','Guide',SICON.guide]];
  openDlg(`<h2>More</h2><div class="sheetgrid">${sec.map(([k,l,i])=>`<button type="button" class="sheetbtn" data-act="go" data-go="${k}" ${v===k?'aria-current="page"':''}>${i}<span>${l}</span></button>`).join('')}</div>
  <h3>Acting as</h3><div class="sheetlist">${ids.map(k=>{const mm=N.view.members[k.addr];return`<button type="button" class="sheetrow" data-act="setme" data-a="${esc(k.addr)}" aria-pressed="${isMe(k.addr)}"><b>${esc(mm?mm.name:(k.label||'Unnamed')+' (not joined)')}</b><small>${mm?esc(sfmt(mm.bal))+' h · reputation '+rep(k.addr).score+' · '+esc(rep(k.addr).tier):'Not joined yet'}${N.demo.includes(k)?' · demo':''}</small></button>`}).join('')}<button type="button" class="sheetrow" data-act="sheetnew"><b>+ New identity</b><small>Make another key in this browser</small></button></div>
  <h3>Ledger</h3><div class="pills">${[['live','Live commons'],['sandbox','Sandbox']].map(([k,l])=>`<button type="button" data-act="sheetmode" data-m="${k}" aria-pressed="${N.mode===k}">${l}</button>`).join('')}</div>
@@ -3257,7 +3459,7 @@ function medal(b,tier,size,locked){const s=size||36,c=s/2,r=c-1.6,t=locked?0:tie
  return`<svg class="medal t${t}" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" role="img" aria-label="${esc(b.name)}${locked?', not earned yet':b.t.length>1?', '+TIERN[tier-1]:''}"><circle cx="${c}" cy="${c}" r="${r.toFixed(1)}" class="mf"/><g class="mi" transform="translate(${o.toFixed(2)} ${(o-(pips?s*.04:0)).toFixed(2)}) scale(${k.toFixed(4)})">${b.i}</g>${pips}</svg>`}
 const medalTip=(e)=>`${e.b.name} · ${tierLabel(e.b,e.tier)}: ${badgeLine(e.b,e.tier)}`;
 function medalsRow(a,n,size){const L=myBadges(a).list;if(!L.length)return'';n=n||4;
- return`<span class="mrow">${L.slice(0,n).map(e=>`<span class="mtip" title="${esc(medalTip(e))}">${medal(e.b,e.tier,size||22)}</span>`).join('')}${L.length>n?`<small>+${L.length-n}</small>`:''}</span>`}
+ return`<span class="medrow">${L.slice(0,n).map(e=>`<span class="mtip" title="${esc(medalTip(e))}">${medal(e.b,e.tier,size||22)}</span>`).join('')}${L.length>n?`<small>+${L.length-n}</small>`:''}</span>`}
 function leadsOf(a){const V=N.view,[from,to]=monthSpan(new Date().getUTCFullYear(),new Date().getUTCMonth()),out=[];
  for(const k of SEASON_BOARDS){const r=board(V,k,from,to,'','').find(x=>x.a===a);if(r&&r.rank<=3)out.push({k,rank:r.rank})}return out.sort((x,y)=>x.rank-y.rank)}
 function leadBadge(a){const L=leadsOf(a);if(!L.length)return'';const x=L[0];
@@ -3332,7 +3534,7 @@ const ACT={
  minenow:()=>mine(),
  auto:()=>{N.auto=!N.auto;store.set('auto',N.auto);render();scheduleMine()},
  verify:async()=>{const t=performance.now();N.good.clear();goodTx.clear();N.bad.clear();N.best=[];N.state=emptyState();await resolve();render();const el=$('#vres');if(el)el.innerHTML=`<span class="ok">Verified ${N.best.length} blocks and ${N.best.reduce((s,b)=>s+b.txs.length,0)} signatures</span> in ${Math.round(performance.now()-t)} ms.${N.bad.size?` <span class="bad">${N.bad.size} invalid blocks rejected.</span>`:''}`},
- resetsb:()=>{['sb12.blocks','sb12.pool','sb12.msgs','demo12','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
+ resetsb:()=>{['sb13.blocks','sb13.pool','sb13.msgs','demo13','mine.sandbox','me.sandbox'].forEach(k=>store.set(k,null));N.demo=[];N.bad.clear();startMode('sandbox')},
  copykey:()=>{const k=N.me;if(k)copyText(JSON.stringify({label:k.label,addr:k.addr,pub:k.pub,priv:k.priv}),'Key backup')},
  copyledger:()=>copyText(JSON.stringify(N.best),'Ledger JSON'),
  block:d=>{location.hash='#ledger';setTimeout(()=>{const e=document.getElementById('blk'+d.h);if(e){e.open=true;e.scrollIntoView({block:'center'})}},30)},
@@ -3346,6 +3548,10 @@ const ACT={
  newauction:()=>meM()?listDlg({auction:true}):joinDlg(),newsale:()=>meM()?saleDlg():joinDlg(),saleitem:d=>listDlg({sale:d.id}),saleopen:d=>{UI.saleOpen=UI.saleOpen===d.id?null:d.id;render()},
  receipt:d=>receiptDlg(d.id),impact:d=>impactUpDlg(d.id),print:()=>window.print(),copylink:async(d,el)=>{await copyText(d.u,'Link');if(el&&el.isConnected){const t=el.textContent;el.textContent='Link copied';setTimeout(()=>{if(el.isConnected)el.textContent=t},1600)}},stmt:()=>stmtDlg(),csvme:()=>csvMine(),csvcause:d=>csvCause(d.id),
  vlog:d=>vlogDlg(d.cause,d.co),vcheck:d=>vcheckAct(d.id,d.ok==='1'),newcompany:()=>companyDlg(),cedit:d=>companyDlg(d.id),cjoin:d=>cjoinDlg(d.id),cadmit:d=>teamAct(d.ok==='1'?'admit':'decline',d.id,d.a),cadmin:d=>teamAct('admin',d.id,d.a),cremove:d=>teamAct('remove',d.id,d.a),cleave:d=>teamAct('leave',d.id),vrecord:()=>vrecordDlg(),csvvol:()=>csvVolMine(),csvco:d=>csvCompany(d.id),csvcvol:d=>csvCauseVol(d.id),
+ aper:d=>{UI.af.per=d.p;render()},
+ atab:d=>{UI.atab[d.k]=!UI.atab[d.k];render();requestAnimationFrame(()=>{const b=document.querySelector(`#ac-${d.k} [data-act="atab"]`);if(b)b.focus()})},
+ acsv:d=>{const c=ACSV[d.k];if(c)csvDl(c.name,c.rows)},
+ ajump:()=>{const e=$('#amine');if(e)e.scrollIntoView({behavior:'smooth',block:'start'})},
  fnew:d=>fpostDlg(d.board),fsort:d=>{UI.fsort=d.s;render()},fflag:d=>fflagDlg(d.t,d.r),
  fvote:d=>act('FVOTE',{thread:d.t,reply:d.r||null,on:!!d.on}).then(t=>{if(t)toast(d.on?'Marked helpful':'Helpful mark removed')}),
  fsolve:d=>act('FSOLVE',{thread:d.t,reply:d.r||null}).then(t=>{if(t)toast(d.r?'Marked as the answer':'Answer unmarked')}),
