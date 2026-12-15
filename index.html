@@ -9,14 +9,14 @@
 <script type="application/json" id="claude-artifacts-manifest">{"permissions":["notifications"]}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link id="fontcss" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="app.css?v=15">
+<link rel="stylesheet" href="app.css?v=16">
 <script>try{var r=document.documentElement,g=function(k){var v=localStorage.getItem('bb.'+k);return v?JSON.parse(v):null},b=g('brand'),m=g('cmode'),c=g('contrast');if(b)r.dataset.brand=b;if(m&&m!=='system')r.dataset.mode=m;if(c==='high')r.dataset.contrast='high';var l=g('layout')||'auto',sm=matchMedia('(max-width: 720px)').matches;if(l==='app'||(l==='auto'&&sm))r.dataset.app=sm?'phone':'wide'}catch(e){}</script>
 </head>
 <body>
 <header class="band">
   <div class="wrap">
     <div class="top">
-      <div class="brand"><span id="logo"></span><h1 id="brandName">Barterbloc</h1></div>
+      <a class="brand homelink" href="#market" title="Home"><span id="logo"></span><h1 id="brandName">Barterbloc</h1><span class="sr"> (home)</span></a>
       <div class="ctl">
         <div class="seg" role="group" aria-label="Ledger">
           <button id="mLive" data-act="mode" data-m="live">Live commons</button>
@@ -42,6 +42,7 @@
   </div>
 </header>
 <nav class="tabs" aria-label="Sections"><div class="wrap" id="tabs">
+  <a href="#market" class="homelink tabhome"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 10v10h4.5v-6h3v6H18V10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Home</a>
   <a href="#market" data-v="market">Market</a>
   <a href="#life" data-v="life">Life</a>
   <a href="#skills" data-v="skills">Skills</a>
@@ -70,9 +71,9 @@
 </nav>
 <dialog id="dlg"></dialog>
 <div id="toasts" aria-live="polite"></div>
-<script src="firebase-config.js?v=15"></script>
-<script src="net3d.js?v=15"></script>
-<script src="market3d.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="firebase-config.js?v=16"></script>
+<script src="net3d.js?v=16"></script>
+<script src="market3d.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

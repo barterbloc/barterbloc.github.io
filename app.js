@@ -3595,6 +3595,11 @@ const ACT={
  checkin:d=>{const E=N.view.events[d.id];if(!E)return;const go=()=>act('CHECKIN',{event:d.id}).then(t=>{if(!t)return false;toast('Checked in')});if(E.hours)confirmDlg('Check in?','This pays '+esc(evCost(E))+'.','Check in',go);else go()},
  ecancel:d=>confirmDlg('Cancel this event?','Everyone with a place sees it as cancelled. This cannot be undone.','Cancel event',()=>act('ECANCEL',{event:d.id}).then(t=>{if(!t)return false;toast('Event cancelled')}))
 };
+// Home: the logo and the Home tab go back to the market, close any dialog and return to the top of the page
+document.addEventListener('click',e=>{const a=e.target.closest('a.homelink');if(!a||e.button||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;e.preventDefault();
+ const top=()=>window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+ if(dlg.open)dlg.close();
+ if(route()==='market'&&!subRoute()&&(location.hash||'#market')==='#market')top();else{addEventListener('hashchange',()=>requestAnimationFrame(top),{once:true});location.hash='#market'}});
 document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;const f=ACT[el.dataset.act];if(f){e.preventDefault();if(el.closest('dialog')&&['person','vouch'].includes(el.dataset.act))dlg.close();f(el.dataset,el)}});
 document.addEventListener('input',e=>{const t=e.target;
  if(t.id==='q'){UI.q=t.value;UI.limit=PAGE;render()}else if(t.id==='pq'){UI.pq=t.value;render()}
