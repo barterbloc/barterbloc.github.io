@@ -1,5 +1,7 @@
 # Barterbloc
 
+**Open it: https://barterbloc.github.io**
+
 A global barter marketplace where people trade goods, services and knowledge for time, direct swaps and courtesy instead of money. Every action is signed in the browser and sealed into a small blockchain that each visitor's browser checks for itself, so no currency or middleman sits between traders.
 
 ## What it does
